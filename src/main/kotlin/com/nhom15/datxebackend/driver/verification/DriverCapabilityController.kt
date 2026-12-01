@@ -127,7 +127,7 @@ class DriverCapabilityService @Autowired constructor(
 
     /** Kiểm tra tài xế có đang đủ trạng thái hoạt động (không bị flagged, xóa, SUSPENDED hoặc BLOCKED). */
     private fun Driver.canUseCapabilities() =
-        isFlagged != true && deletedAt == null && verificationStatus != "SUSPENDED" && status != DriverStatus.BLOCKED
+        isFlagged != true && deletedAt == null && verificationStatus != "SUSPENDED" && accountStatus == "ACTIVE" && status != DriverStatus.BLOCKED
 
     /** Tổng hợp view hiển thị 8 nhóm xe, mã lý do chưa dùng được và ngày hết hạn sớm nhất giữa GPLX và CCCD. */
     private fun view(record: DriverVerificationProjection?, usable: Boolean): DriverCapabilitiesView {
