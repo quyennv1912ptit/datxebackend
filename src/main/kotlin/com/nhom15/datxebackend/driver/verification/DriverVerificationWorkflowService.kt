@@ -84,6 +84,11 @@ data class VerificationDecisionRequest(
     val allowIdentityOverride: Boolean = false,
 )
 
+/**
+ * Service trung tâm điều phối toàn bộ quy trình xác minh hồ sơ tài xế (Native Workflow):
+ * tạo/chỉnh sửa nháp, tải ảnh mã hóa, OCR 3 giai đoạn (Stage A/B/C), quét QR, khóa danh tính (Identity Lock),
+ * chống trùng CCCD/GPLX bằng HmacSHA256, nộp hồ sơ idempotent, xét duyệt Admin và đồng bộ `projection` / `drivers`.
+ */
 @Service
 class DriverVerificationWorkflowService @Autowired constructor(
     private val jdbc: JdbcTemplate,
@@ -202,24 +207,26 @@ class DriverVerificationWorkflowService @Autowired constructor(
     private inline fun <T : Any> inTransaction(crossinline block: () -> T): T =
         txTemplate?.execute { block() } ?: block()
 
-    fun me(actor: AuthUser): Map<String, Any?> {
-        val result = linkedMapOf<String, Any?>(
-            "uid" to actor.firebaseUid,
-            "admin" to (actor.role == Role.ADMIN),
-        )
-        if (ekycClient?.faceComparisonEnabled == true) {
-            result["faceConsentVersion"] = FACE_CONSENT_VERSION
+    /** Trả về cấu hình tính năng xác minh đang bật trên server (bật/tắt so khớp khuôn mặt và phiên bản điều khoản đồng ý). */
+    fun config(): Map<String, Any?> = buildMap {
+        val faceEnabled = ekycClient?.faceComparisonEnabled == true
+        put("faceComparisonEnabled", faceEnabled)
+        if (faceEnabled) {
+            put("faceConsentVersion", FACE_CONSENT_VERSION)
         }
-        return result
     }
 
+    /** Tạo hồ sơ `DRAFT` mới (`revision = 0`) cho tài xế, hoặc trả về hồ sơ hiện có nếu đã từng tạo. */
     @Transactional
     fun create(actor: AuthUser): Map<String, Any?> {
         val existing = findByOwner(actor.firebaseUid)
+        // Nếu đã có hồ sơ thì trả về luôn
         if (existing != null) return metadata(existing)
 
         val id = UUID.randomUUID()
         val now = Instant.now()
+
+        // Lưu hồ sơ vào bảng driver_verification_applications và để ở chế độ DRAFT, revision = 0
         jdbc.update(
             """INSERT INTO driver_verification_applications
                (id, owner_uid, status, revision, created_at, updated_at)
@@ -229,19 +236,25 @@ class DriverVerificationWorkflowService @Autowired constructor(
             Timestamp.from(now),
             Timestamp.from(now),
         )
+        // Lưu lại lịch sử tương tác
         audit(id, 0L, actor, "CREATE", emptyMap(), review = false)
+
         return metadata(requireById(id))
     }
 
+    /** Lấy danh sách metadata hồ sơ (Admin xem tất cả hồ sơ đã nộp; Driver chỉ xem hồ sơ của chính mình). */
     @Transactional(readOnly = true)
     fun list(actor: AuthUser, limit: Int, offset: Int, review: Boolean = false): List<Map<String, Any?>> {
         if (review && actor.role != Role.ADMIN) {
             throw VerificationWorkflowException(403, "FORBIDDEN", "Bạn không có quyền truy cập.")
         }
+        // Nếu là admin gọi thì trả về toàn bộ các hồ sơ theo limit
         val sql = if (review) {
             """SELECT * FROM driver_verification_applications
                WHERE submission_revision IS NOT NULL
                ORDER BY updated_at DESC, id LIMIT ? OFFSET ?"""
+
+        // Nếu là driver go thì chỉ trả ề của mình
         } else {
             """SELECT * FROM driver_verification_applications
                WHERE owner_uid = ?
@@ -255,6 +268,7 @@ class DriverVerificationWorkflowService @Autowired constructor(
         return rows.map(::metadata)
     }
 
+    /** Xem chi tiết hồ sơ (hoặc bản nộp cũ qua [snapshotRevision]), kèm cảnh báo, quyền lái và lịch sử audit. */
     @Transactional(readOnly = true)
     fun detail(
         actor: AuthUser,
@@ -262,18 +276,22 @@ class DriverVerificationWorkflowService @Autowired constructor(
         snapshotRevision: Long? = null,
         review: Boolean = false,
     ): Map<String, Any?> {
+        // Kiểm tra quyền truy cập và trả về hồ sơ
         val row = requireAccessibleApp(applicationId, actor, review = review, forUpdate = false, allowUnsubmittedReview = snapshotRevision == null)
         if (review && row.submissionRevision == null) return metadata(row, includeRawCccdId = false)
         return buildDetailResponse(row, snapshotRevision = snapshotRevision, review = review)
     }
 
     private fun buildDetailResponse(
-        row: ApplicationRow,
-        snapshotRevision: Long? = null,
-        review: Boolean = false,
+        row: ApplicationRow, // Bản ghi hồ sơ lấy từ bảng driver_verification_applications
+        snapshotRevision: Long? = null, // Số phiên bản cụ thể muốn xem
+        review: Boolean = false, // Xem dưới quyền admin
     ): MutableMap<String, Any?> {
+        // Map kết quả ban đâu chứa thông tin cơ bản của hồ sơ
         val data = metadata(row, includeRawCccdId = review).toMutableMap()
+        // Gắn danh sách các mục admin yêu cầu thêm thông tin
         data["requestedChanges"] = requestedChanges(row)
+
 
         val approvedSnapshot = row.approvedSubmissionRevision?.let { rev ->
             runCatching { loadSubmissionSnapshot(row.id, rev) }.getOrNull()
@@ -371,6 +389,7 @@ class DriverVerificationWorkflowService @Autowired constructor(
         return data
     }
 
+    /** Mở bản nháp cập nhật lại giấy tờ từ trạng thái `APPROVED`/`REJECTED` mà không làm mất quyền lái hiện tại. */
     @Transactional
     fun reverify(
         actor: AuthUser,
@@ -387,6 +406,7 @@ class DriverVerificationWorkflowService @Autowired constructor(
         }
         val nextRevision = expectedRevision + 1L
         val clearUnapprovedHold = row.approvedRevision == null
+        // đô trạng thái application sang DRAFT, revision + 1, chuyển các trạng thái cũ sang NULL để tránh dữ liệu mới mà trạng thái cũ
         jdbc.update(
             """UPDATE driver_verification_applications
                SET status = 'DRAFT', revision = ?, confirmed_fields = COALESCE(confirmed_fields, ?),
@@ -402,11 +422,12 @@ class DriverVerificationWorkflowService @Autowired constructor(
             clearUnapprovedHold,
             row.id,
         )
-        // Deliberately do NOT update driver_verification_projection or drivers here so verified drivers retain existing valid ride eligibility during draft/update.
+        // Lưu lại lịch sử audit
         audit(row.id, nextRevision, actor, "START_REVERIFICATION", mapOf("fromStatus" to row.status), review = false)
         return buildDetailResponse(requireById(row.id), review = false)
     }
 
+    // Hủy cập nhật giấy tờ, khôi phục nguyên trang ảnh, trạng thái APPROVED
     @Transactional
     fun cancelReverify(
         actor: AuthUser,
@@ -418,7 +439,11 @@ class DriverVerificationWorkflowService @Autowired constructor(
         if (row.status != "DRAFT" || row.approvedRevision == null || row.approvedSubmissionRevision == null || row.identityHold) {
             throw VerificationWorkflowException(409, "INVALID_TRANSITION", "Chỉ có thể hủy cập nhật khi đang ở bản nháp của hồ sơ đã duyệt.")
         }
+
+        // Đọc lại bản submissiton đã được nộp trước đó driver_verification_submissions
         val approvedSnapshot = loadSubmissionSnapshot(row.id, row.approvedSubmissionRevision)
+
+        // Lưu danh sách các ảnh cũ
         @Suppress("UNCHECKED_CAST")
         val approvedCaps = approvedSnapshot["captures"] as? Map<String, Any?> ?: emptyMap()
         val approvedCapIds = approvedCaps.values.mapNotNull { (it as? Map<*, *>)?.get("id") as? String }
@@ -436,7 +461,11 @@ class DriverVerificationWorkflowService @Autowired constructor(
                 capId,
             )
         }
+
+
         val nextRevision = expectedRevision + 1L
+
+        // Khổi phục trạng thái APPROVED
         jdbc.update(
             """UPDATE driver_verification_applications
                SET status = 'APPROVED', revision = ?, submission_revision = ?,
@@ -453,6 +482,7 @@ class DriverVerificationWorkflowService @Autowired constructor(
         return buildDetailResponse(requireById(row.id), review = false)
     }
 
+    /** Tải lên/thay thế ảnh cho 1 trong 5 slot: kiểm tra rate-limit, kiểm định & mã hóa AES-GCM, retire ảnh cũ và tăng `revision`. */
     @Transactional
     fun replaceCapture(
         actor: AuthUser,
@@ -470,17 +500,24 @@ class DriverVerificationWorkflowService @Autowired constructor(
         enforceRequestedSlot(row, slot)
         checkUploadRateLimit(actor.firebaseUid)
 
+        // Kiểm tra ảnh
         val checked = storage.inspectImage(bytes, mimeType)
+        // Lấy danh sách ảnh cũ đang active
         val activeCaps = loadActiveCaptures(row.id)
+        // Lấy đúng ảnh ở slot đó
         val previous = activeCaps[slot]
+        // Kiểm tra xem có up ảnh trùng ảnh cũ không
         if (previous != null && previous.sha256 == checked.sha256 && previous.mimeType.equals(mimeType, ignoreCase = true)) {
             return withWarnings(row, buildWorkingDocument(row))
         }
 
+        // Mã hóa và ghi file ảnh vào bộ nhớ cục bộ của server
         val objectKey = storage.store(bytes)
+
         if (TransactionSynchronizationManager.isSynchronizationActive()) {
             TransactionSynchronizationManager.registerSynchronization(
                 object : TransactionSynchronization {
+                    // Nếu ảnh không ở trạng thái STATUS_COMMITTED, không lưu được thì xóa đi, tránh file mồ côi
                     override fun afterCompletion(status: Int) {
                         if (status != TransactionSynchronization.STATUS_COMMITTED) {
                             storage.deleteQuietly(objectKey)
@@ -496,12 +533,14 @@ class DriverVerificationWorkflowService @Autowired constructor(
             "warnings" to checked.warnings,
         )
         try {
+            // nếu đã có ảnh cũ thì chuyển sang đã thay thế (set retired_at) và không xóa để submission trước có thể tham chiếu đén
             if (previous != null) {
                 jdbc.update(
                     "UPDATE driver_verification_captures SET retired_at = CURRENT_TIMESTAMP WHERE id = ?",
                     previous.id,
                 )
             }
+            // Chèn bản ghi ảnh mới
             jdbc.update(
                 """INSERT INTO driver_verification_captures
                    (id, application_id, slot, storage_key, mime_type, byte_size, sha256, quality_json, proposal_json, captured_revision, uploaded_at)
@@ -524,6 +563,8 @@ class DriverVerificationWorkflowService @Autowired constructor(
         val nextRevision = expectedRevision + 1L
         val cccdLiveCleared = shouldClearQrLiveScan(row.qrLiveScanJson, slot, previous?.id, "cccd")
         val gplxLiveCleared = shouldClearQrLiveScan(row.gplxQrLiveScanJson, slot, previous?.id, "gplx")
+
+        // Tăng revision lên và xóa các dữ liệu cũ đã hết hạn
         jdbc.update(
             """UPDATE driver_verification_applications
                SET revision = ?, confirmation_current = false,
@@ -550,6 +591,7 @@ class DriverVerificationWorkflowService @Autowired constructor(
         return withWarnings(updated, buildWorkingDocument(updated))
     }
 
+    /** Đọc và giải mã byte ảnh gốc từ đĩa (kiểm tra quyền sở hữu/admin và toàn vẹn SHA-256). */
     @Transactional(readOnly = true)
     fun readCaptureBytes(
         actor: AuthUser,
@@ -587,6 +629,10 @@ class DriverVerificationWorkflowService @Autowired constructor(
         return capRow.mimeType to bytes
     }
 
+    /**
+     * Trích xuất OCR + QR cho 1 mặt giấy tờ theo kiến trúc 3 giai đoạn:
+     * Stage A (lock ngắn lấy ảnh) → Stage B (gọi Modal AI ngoài DB transaction) → Stage C (lock lại kiểm tra fail-closed và lưu).
+     */
     fun extractSlot(
         actor: AuthUser,
         applicationId: UUID,
@@ -706,6 +752,7 @@ class DriverVerificationWorkflowService @Autowired constructor(
         }
     }
 
+    /** Nhận chuỗi QR quét trực tiếp từ camera (CCCD/GPLX), phân tích bằng [DocumentQrParser], đối chiếu với OCR và lưu lại. */
     @Transactional
     fun submitQrLiveScan(
         actor: AuthUser,
@@ -770,8 +817,8 @@ class DriverVerificationWorkflowService @Autowired constructor(
         }
 
         val defaultSlot = if (documentType == "GPLX") "gplx_back" else "cccd_front"
-        val parsed = CccdQrParser.parse(rawPayload, slot = targetSlot ?: defaultSlot)
-        if (parsed.status != CccdQrStatus.DECODED_VALID) {
+        val parsed = DocumentQrParser.parse(rawPayload, slot = targetSlot ?: defaultSlot)
+        if (parsed.status != DocumentQrStatus.DECODED_VALID) {
             val qrRejected = linkedMapOf<String, Any?>(
                 "status" to parsed.status.name,
                 "source" to "QR_LIVE_SCAN",
@@ -792,8 +839,8 @@ class DriverVerificationWorkflowService @Autowired constructor(
         }
 
         val ocrFields = collectActiveOcrFields(activeCaptures, slotsPair)
-        val summary = CccdQrParser.compareQrAndOcr(parsed.fields, ocrFields)
-        val qrStatus = if (summary.conflictFields.isNotEmpty()) CccdQrStatus.CONFLICT.name else CccdQrStatus.DECODED_VALID.name
+        val summary = DocumentQrParser.compareQrAndOcr(parsed.fields, ocrFields)
+        val qrStatus = if (summary.conflictFields.isNotEmpty()) DocumentQrStatus.CONFLICT.name else DocumentQrStatus.DECODED_VALID.name
         val warningsList = parsed.warnings.toMutableList()
         if (summary.diacriticMismatchFields.isNotEmpty() && "QR_OCR_NAME_DIACRITIC_MISMATCH" !in warningsList) {
             warningsList += "QR_OCR_NAME_DIACRITIC_MISMATCH"
@@ -863,6 +910,7 @@ class DriverVerificationWorkflowService @Autowired constructor(
         return result
     }
 
+    /** Chuẩn hóa 11 trường CCCD/GPLX tài xế xác nhận, kiểm tra Identity Lock, tính `cccd_id_hmac` và bật `confirmation_current`. */
     @Transactional
     fun confirmFields(
         actor: AuthUser,
@@ -890,7 +938,7 @@ class DriverVerificationWorkflowService @Autowired constructor(
 
         val nextRevision = expectedRevision + 1L
         val cccdIdHmac = (validated["cccd_id"] as? String)?.trim()?.takeIf { it.matches(Regex("^[0-9]{12}$")) }
-            ?.let { CccdQrParser.computeLookupHmac(it, lookupHmacSecret) }
+            ?.let { DocumentQrParser.computeLookupHmac(it, lookupHmacSecret) }
         jdbc.update(
             """UPDATE driver_verification_applications
                SET revision = ?, confirmed_fields = ?, confirmed_at = CURRENT_TIMESTAMP,
@@ -908,6 +956,7 @@ class DriverVerificationWorkflowService @Autowired constructor(
         return withWarnings(updated, buildWorkingDocument(updated))
     }
 
+    /** Kiểm tra chất lượng ảnh khuôn mặt (`qualityOnly = true`) trên 3 slot chân dung sau khi xác nhận `faceConsentVersion`. */
     fun faceQuality(
         actor: AuthUser,
         applicationId: UUID,
@@ -952,6 +1001,7 @@ class DriverVerificationWorkflowService @Autowired constructor(
         )
     }
 
+    /** Nộp hồ sơ (idempotent theo `Idempotency-Key`): kiểm tra đủ ảnh/OCR/xác nhận cảnh báo, áp `identityHold` nếu xung đột nghiêm trọng và lưu snapshot bất biến. */
     @Transactional
     fun submit(
         actor: AuthUser,
@@ -1167,6 +1217,7 @@ class DriverVerificationWorkflowService @Autowired constructor(
         return result
     }
 
+    /** Truy vấn hàng đợi xét duyệt cho Admin (`REPEATABLE_READ`), ưu tiên hồ sơ `SUBMITTED`/`UNDER_REVIEW` nộp sớm nhất. */
     @Transactional(readOnly = true, isolation = org.springframework.transaction.annotation.Isolation.REPEATABLE_READ)
     fun reviewQueue(
         actor: AuthUser,
@@ -1229,6 +1280,7 @@ class DriverVerificationWorkflowService @Autowired constructor(
         )
     }
 
+    /** Admin chạy đối chiếu khuôn mặt 3 cặp ảnh (`qualityOnly = false`) trên bản nộp (cấm tự đối chiếu hồ sơ của mình). */
     fun faceComparison(
         actor: AuthUser,
         applicationId: UUID,
@@ -1282,6 +1334,7 @@ class DriverVerificationWorkflowService @Autowired constructor(
         return client.evaluateFace(images, qualityOnly = false)
     }
 
+    /** Admin ra quyết định xét duyệt (`UNDER_REVIEW`, `APPROVED`, `REJECTED`, `NEEDS_MORE_INFO`, `REVOKED`), cập nhật Identity Lock, projection & thông báo. */
     @Transactional
     fun decision(
         actor: AuthUser,
@@ -1477,6 +1530,7 @@ class DriverVerificationWorkflowService @Autowired constructor(
         return metadata(requireById(row.id))
     }
 
+    /** Đồng bộ trạng thái xác minh sang bảng `driver_verification_projection` và `drivers`, hạ OFFLINE + gỡ Redis + gửi thông báo khi cần. */
     private fun syncProjectionAndDriver(
         ownerUid: String,
         applicationId: UUID,
@@ -1631,6 +1685,7 @@ class DriverVerificationWorkflowService @Autowired constructor(
         }
     }
 
+    /** Kiểm định và chuẩn hóa 11 trường thông tin CCCD/GPLX, đảm bảo bất biến `no_expiry == (expiry_date == null)`. */
     private fun validateAndCanonicalizeDetails(
         raw: Map<String, Any?>,
         before: Map<String, Any?>,
@@ -1812,7 +1867,7 @@ class DriverVerificationWorkflowService @Autowired constructor(
 
     private fun syncQrCccdIdHmac(row: ApplicationRow, doc: Map<String, Any?>) {
         val qrId = extractQrCccdId(doc)
-        val hmac = qrId?.let { CccdQrParser.computeLookupHmac(it, lookupHmacSecret) }
+        val hmac = qrId?.let { DocumentQrParser.computeLookupHmac(it, lookupHmacSecret) }
         jdbc.update(
             "UPDATE driver_verification_applications SET qr_cccd_id_hmac = ? WHERE id = ?",
             SqlParameterValue(Types.VARCHAR, hmac),
@@ -1820,6 +1875,7 @@ class DriverVerificationWorkflowService @Autowired constructor(
         )
     }
 
+    /** Kiểm tra `cccd_front` đã đọc OCR + QR khớp sạch hay chưa để tối ưu chỉ gọi `CLASSIFY_ONLY` cho `cccd_back`. */
     @Suppress("UNCHECKED_CAST")
     private fun canUseClassifyOnlyCccdBack(row: ApplicationRow, activeCaps: Map<String, CaptureRow>): Boolean {
         val targets = requestedChanges(row)
@@ -1937,13 +1993,16 @@ class DriverVerificationWorkflowService @Autowired constructor(
         forUpdate: Boolean,
         allowUnsubmittedReview: Boolean = false,
     ): ApplicationRow {
+        // Nếu đang ở chế độ duyệt phải có quyền ADMIN
         if (review) requireAdmin(actor)
         val sql = "SELECT * FROM driver_verification_applications WHERE id = ?" + if (forUpdate) " FOR UPDATE" else ""
         val row = jdbc.query(sql, { rs, _ -> rs.toAppRow() }, id).firstOrNull()
             ?: throw VerificationWorkflowException(404, "NOT_FOUND", "Không tìm thấy hồ sơ xác minh.")
+        // Khi tài xế không có hồ sơ nào khướp với uid của tài xế
         if (!review && row.ownerUid != actor.firebaseUid) {
             throw VerificationWorkflowException(404, "NOT_FOUND", "Không tìm thấy hồ sơ xác minh.")
         }
+        // Nếu hồ sơ chưa được nộp submissionRevision là null
         if (review && row.submissionRevision == null && !allowUnsubmittedReview) {
             throw VerificationWorkflowException(404, "NOT_FOUND", "Hồ sơ chưa được nộp.")
         }
@@ -1973,6 +2032,7 @@ class DriverVerificationWorkflowService @Autowired constructor(
         }
     }
 
+
     private fun requestedChanges(row: ApplicationRow): Map<String, Any?>? {
         if (row.status != "NEEDS_MORE_INFO") return null
         return row.requestedChangesJson?.let(::readMap)
@@ -1986,6 +2046,7 @@ class DriverVerificationWorkflowService @Autowired constructor(
         }
     }
 
+    /** Chặn cứng (`409 IDENTITY_LOCKED`) nếu tài xế cố tình thay đổi số CCCD, họ tên hoặc ngày sinh đã được khóa. */
     private fun enforceLockedIdentity(row: ApplicationRow, confirmed: Map<String, Any?>) {
         if (row.lockedCccdId != null) {
             val submittedCccd = (confirmed["cccd_id"] as? String)?.trim()
@@ -2045,10 +2106,11 @@ class DriverVerificationWorkflowService @Autowired constructor(
         )
     }
 
+    /** Kiểm tra trùng lặp số CCCD (qua `locked_cccd_id`, `cccd_id_hmac`, `qr_cccd_id_hmac`) ở các tài khoản tài xế khác. */
     private fun hasDuplicateCccdAcrossAccounts(ownerUid: String, cccdId: String?): Boolean {
         val clean = cccdId?.trim()?.takeIf { it.isNotEmpty() } ?: return false
         val candidateHmacs = lookupHmacVerificationSecrets
-            .map { CccdQrParser.computeLookupHmac(clean, it) }
+            .map { DocumentQrParser.computeLookupHmac(clean, it) }
             .distinct()
         val hmacSet = candidateHmacs.toSet()
         val placeholders = candidateHmacs.joinToString(",") { "?" }
@@ -2096,6 +2158,7 @@ class DriverVerificationWorkflowService @Autowired constructor(
         }
     }
 
+    /** Kiểm tra trùng lặp số GPLX ở các tài khoản tài xế khác đang ở trạng thái hoạt động/chờ duyệt. */
     private fun hasDuplicateGplxAcrossAccounts(ownerUid: String, gplxNumber: String?): Boolean {
         val clean = gplxNumber?.trim()?.uppercase()?.takeIf { it.isNotEmpty() } ?: return false
         return try {
@@ -2151,6 +2214,7 @@ class DriverVerificationWorkflowService @Autowired constructor(
         )
     }
 
+    // Hàm tiện ích che số cccd để trả về cho tài xế
     private fun maskCccdId(cccdId: String?): String? {
         val clean = cccdId?.trim()?.takeIf { it.length >= 4 } ?: return null
         return "*".repeat(clean.length - 4) + clean.takeLast(4)
@@ -2198,6 +2262,7 @@ class DriverVerificationWorkflowService @Autowired constructor(
         return result
     }
 
+    // Lưu lại lịch sử audit trong bảng driver_verification_audit
     private fun audit(
         applicationId: UUID,
         revision: Long,

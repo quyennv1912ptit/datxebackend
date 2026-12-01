@@ -38,7 +38,6 @@ class DriverSelectionService(
     ): List<RankedDriverDTO> {
         if (nearbyDrivers.isEmpty()) return emptyList()
         require(radiusKm > 0.0) { "radiusKm phải lớn hơn 0" }
-        if (!verification.currentAtSource()) return emptyList()
 
         // Tạo map id -> driver
         val driversById: Map<Long, Driver> = driverRepository
@@ -49,8 +48,8 @@ class DriverSelectionService(
                 val driver = driversById[nearby.driverId] ?: return@mapNotNull null
                 if (!nearby.distanceKm.isFinite() ||
                     nearby.distanceKm !in 0.0..radiusKm || (driver.creditBalance ?: 0) < minimumCredit ||
-                    !(if (ride == null) isEligible(driver, requiredVehicleType, requiredTransmission, verifySource = false)
-                    else verification.mayDriveForRide(driver, ride, verifySource = false))) {
+                    !(if (ride == null) isEligible(driver, requiredVehicleType, requiredTransmission)
+                    else verification.mayDriveForRide(driver, ride))) {
                     return@mapNotNull null
                 }
 
@@ -69,13 +68,14 @@ class DriverSelectionService(
     }
 
     fun isEligible(
-        driver: Driver, requiredVehicleType: VehicleType, requiredTransmission: Transmission,
-        verifySource: Boolean = true,
+        driver: Driver,
+        requiredVehicleType: VehicleType,
+        requiredTransmission: Transmission,
     ): Boolean {
         if (driver.status != DriverStatus.ONLINE) return false
         if ((driver.creditBalance ?: 0) < minimumCredit) return false
         if (driver.onlineVehicleType != requiredVehicleType) return false
-        return verification.mayDrive(driver, requiredVehicleType, requiredTransmission, verifySource)
+        return verification.mayDrive(driver, requiredVehicleType, requiredTransmission)
     }
 
     @Transactional

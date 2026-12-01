@@ -4,7 +4,6 @@ import com.nhom15.datxebackend.admin.dto.AdminSearchFilter
 import com.nhom15.datxebackend.driver.dto.AdminDriverFilter
 import com.nhom15.datxebackend.driver.dto.AdminDriverSummary
 import org.springframework.jdbc.core.JdbcTemplate
-import org.springframework.beans.factory.annotation.Value
 import org.springframework.stereotype.Repository
 import com.nhom15.datxebackend.driver.dto.DriverVerificationApplicationSummary
 import java.sql.ResultSet
@@ -13,7 +12,6 @@ import java.util.UUID
 @Repository
 class AdminDriverQueryRepository(
     private val jdbcTemplate: JdbcTemplate,
-    @Value("\${app.verification-sync.enabled:false}") private val syncEnabled: Boolean = false,
 ) {
     private val verificationStatusSql =
         """CASE WHEN d.verification_status = 'SUSPENDED' THEN 'SUSPENDED' ELSE COALESCE((
@@ -21,12 +19,7 @@ class AdminDriverQueryRepository(
                    WHEN 'REJECTED' THEN 'REJECTED' WHEN 'REVOKED' THEN 'REJECTED'
                    ELSE 'PENDING' END
                FROM driver_verification_projection p
-               WHERE p.owner_uid = d.firebase_uid AND (p.native_workflow OR (
-                   $syncEnabled AND p.synced_workflow AND EXISTS (
-                       SELECT 1 FROM verification_sync_checkpoint c
-                       WHERE c.singleton AND c.caught_up_at > clock_timestamp() - interval '10 seconds'
-                   )
-               ))
+               WHERE p.owner_uid = d.firebase_uid AND p.native_workflow
            ), 'PENDING') END"""
 
     fun findPage(filter: AdminDriverFilter, status: String?): List<AdminDriverSummary> {

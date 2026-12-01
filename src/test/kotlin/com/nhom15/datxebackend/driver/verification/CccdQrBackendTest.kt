@@ -25,12 +25,12 @@ class CccdQrBackendTest {
 
     @Test
     fun `parses CCCD 2021, Can Cuoc 2024 with under-14 issue date, and 6-field variants`() {
-        val p2021 = CccdQrParser.parse(
+        val p2021 = DocumentQrParser.parse(
             "046096003093|191234567|NGUYỄN VĂN MẪU|01011996|Nam|Số 1 Đường Giải Phóng, Hà Nội|01052021",
             "cccd_front",
             today,
         )
-        assertEquals(CccdQrStatus.DECODED_VALID, p2021.status)
+        assertEquals(DocumentQrStatus.DECODED_VALID, p2021.status)
         assertEquals("046096003093", p2021.fields["id_number"])
         assertEquals("NGUYỄN VĂN MẪU", p2021.fields["full_name"])
         assertEquals("1996-01-01", p2021.fields["dob"])
@@ -39,54 +39,54 @@ class CccdQrBackendTest {
         assertFalse(p2021.fields.containsKey("expiry"))
         assertFalse(p2021.fields.containsKey("old_cmnd"))
 
-        val p2024Child = CccdQrParser.parse(
+        val p2024Child = DocumentQrParser.parse(
             "046222000123||TRẦN BÉ MẪU|01/05/2022|Nữ|TP.HCM|15/07/2024|046190000001|TRẦN VĂN CHA",
             "cccd_back",
             today,
         )
-        assertEquals(CccdQrStatus.DECODED_VALID, p2024Child.status)
+        assertEquals(DocumentQrStatus.DECODED_VALID, p2024Child.status)
         assertEquals("2022-05-01", p2024Child.fields["dob"])
         assertEquals("2024-07-15", p2024Child.fields["issue_date"])
         assertEquals("FEMALE", p2024Child.fields["gender"])
         assertEquals(setOf("id_number", "full_name", "dob", "gender", "address", "issue_date"), p2024Child.fields.keys)
 
-        val p6 = CccdQrParser.parse(
+        val p6 = DocumentQrParser.parse(
             "046096003094|LÊ THỊ MẪU|02031995|Nữ|Đà Nẵng|10082024",
             "cccd_back",
             today,
         )
-        assertEquals(CccdQrStatus.DECODED_VALID, p6.status)
+        assertEquals(DocumentQrStatus.DECODED_VALID, p6.status)
         assertEquals("LÊ THỊ MẪU", p6.fields["full_name"])
     }
 
     @Test
     fun `handles missing fields, invalid format, and unsupported format`() {
-        val partial = CccdQrParser.parse("046096003093||NGUYỄN VĂN MẪU|01011996|||", "cccd_front", today)
-        assertEquals(CccdQrStatus.DECODED_VALID, partial.status)
+        val partial = DocumentQrParser.parse("046096003093||NGUYỄN VĂN MẪU|01011996|||", "cccd_front", today)
+        assertEquals(DocumentQrStatus.DECODED_VALID, partial.status)
         assertEquals(listOf("gender", "address", "issue_date"), partial.missingFields)
         assertTrue("QR_PARTIAL_FIELDS" in partial.warnings)
 
         assertEquals(
-            CccdQrStatus.INVALID_FORMAT,
-            CccdQrParser.parse("04609600309||NGUYỄN VĂN MẪU|01011996|Nam|HN|01052021", "cccd_front", today).status,
+            DocumentQrStatus.INVALID_FORMAT,
+            DocumentQrParser.parse("04609600309||NGUYỄN VĂN MẪU|01011996|Nam|HN|01052021", "cccd_front", today).status,
         )
         assertEquals(
-            CccdQrStatus.INVALID_FORMAT,
-            CccdQrParser.parse("046096003093||NGUYỄN VĂN MẪU|31021996|Nam|HN|01052021", "cccd_front", today).status,
+            DocumentQrStatus.INVALID_FORMAT,
+            DocumentQrParser.parse("046096003093||NGUYỄN VĂN MẪU|31021996|Nam|HN|01052021", "cccd_front", today).status,
         )
         assertEquals(
-            CccdQrStatus.INVALID_FORMAT,
-            CccdQrParser.parse("046096003093||NGUYỄN VĂN MẪU|01052020|Nam|HN|01052019", "cccd_front", today).status,
+            DocumentQrStatus.INVALID_FORMAT,
+            DocumentQrParser.parse("046096003093||NGUYỄN VĂN MẪU|01052020|Nam|HN|01052019", "cccd_front", today).status,
         )
         assertEquals(
-            CccdQrStatus.UNSUPPORTED_FORMAT,
-            CccdQrParser.parse("https://example.invalid/qr", "cccd_front", today).status,
+            DocumentQrStatus.UNSUPPORTED_FORMAT,
+            DocumentQrParser.parse("https://example.invalid/qr", "cccd_front", today).status,
         )
     }
 
     @Test
     fun `cross validates QR vs OCR across slots, distinguishes diacritics, and rejects fuzzy ID matches`() {
-        val summary = CccdQrParser.compareQrAndOcr(
+        val summary = DocumentQrParser.compareQrAndOcr(
             mapOf("id_number" to "046096003093", "dob" to "1996-01-01", "full_name" to "NGUYỄN VĂN MẪU"),
             mapOf("id_number" to "046096003094", "dob" to "01/01/1996", "full_name" to "NGUYEN VAN MAU"),
         )
@@ -143,9 +143,9 @@ class CccdQrBackendTest {
     fun `hmac lookup is deterministic per key and does not leak id number`() {
         val key1 = "server-secret-key-one-32-bytes!!".toByteArray()
         val key2 = "server-secret-key-two-32-bytes!!".toByteArray()
-        val h1 = CccdQrParser.computeLookupHmac("046096003093", key1)
-        val h1Again = CccdQrParser.computeLookupHmac(" 046096003093 ", key1)
-        val h2 = CccdQrParser.computeLookupHmac("046096003093", key2)
+        val h1 = DocumentQrParser.computeLookupHmac("046096003093", key1)
+        val h1Again = DocumentQrParser.computeLookupHmac(" 046096003093 ", key1)
+        val h2 = DocumentQrParser.computeLookupHmac("046096003093", key2)
         assertEquals(h1, h1Again)
         assertNotEquals(h1, h2)
         assertEquals(64, h1.length)
@@ -187,7 +187,7 @@ class CccdQrBackendTest {
                 .andExpect(jsonPath("$.data.qr.boundToCapture").value(false))
 
             mvc.perform(
-                post("/ekyc/driver-verification/v1/applications/$appId/qr-scan")
+                post("/api/driver/verification/v1/applications/$appId/qr-scan")
                     .contentType(MediaType.APPLICATION_JSON)
                     .content("""{"revision":1,"rawPayload":"046096003093||NGUYỄN VĂN MẪU|01011996|Nam|HN|01052021"}"""),
             )
@@ -202,38 +202,38 @@ class CccdQrBackendTest {
     @Test
     fun `parses GPLX PET QR formats, cross validates vehicle classes, and enforces required gplx_back`() {
         val today = LocalDate.of(2026, 11, 19)
-        val pipeGplx = CccdQrParser.parse(
+        val pipeGplx = DocumentQrParser.parse(
             "790123456789|NGUYỄN VĂN MẪU|01/01/1996|A1, B2|Sở GTVT TP.HCM",
             slot = "gplx_back",
             today = today,
         )
-        assertEquals(CccdQrStatus.DECODED_VALID, pipeGplx.status)
+        assertEquals(DocumentQrStatus.DECODED_VALID, pipeGplx.status)
         assertEquals("790123456789", pipeGplx.fields["id_number"])
         assertEquals("1996-01-01", pipeGplx.fields["dob"])
         assertEquals(listOf("A1", "B2"), pipeGplx.fields["vehicle_class"])
 
-        val semicolonClasses = CccdQrParser.parse(
+        val semicolonClasses = DocumentQrParser.parse(
             "790123456789|NGUYỄN VĂN MẪU|01/01/1996|A1;B2|Sở GTVT TP.HCM",
             slot = "gplx_back", today = today,
         )
-        assertEquals(CccdQrStatus.DECODED_VALID, semicolonClasses.status)
+        assertEquals(DocumentQrStatus.DECODED_VALID, semicolonClasses.status)
         assertEquals(listOf("A1", "B2"), semicolonClasses.fields["vehicle_class"])
 
-        val fourFieldGplx = CccdQrParser.parse(
+        val fourFieldGplx = DocumentQrParser.parse(
             "NGUYỄN VĂN MẪU|01/01/1996|B2|Sở GTVT Hà Nội",
             slot = "gplx_back",
             today = today,
         )
-        assertEquals(CccdQrStatus.DECODED_VALID, fourFieldGplx.status)
+        assertEquals(DocumentQrStatus.DECODED_VALID, fourFieldGplx.status)
         assertTrue("id_number" in fourFieldGplx.missingFields)
         assertEquals(listOf("B2"), fourFieldGplx.fields["vehicle_class"])
 
         assertEquals(
-            CccdQrStatus.UNSUPPORTED_FORMAT,
-            CccdQrParser.parse("https://gplx.gov.vn/default.aspx?s=abc", slot = "gplx_back", today = today).status,
+            DocumentQrStatus.UNSUPPORTED_FORMAT,
+            DocumentQrParser.parse("https://gplx.gov.vn/default.aspx?s=abc", slot = "gplx_back", today = today).status,
         )
 
-        val gplxConflict = CccdQrParser.compareQrAndOcr(
+        val gplxConflict = DocumentQrParser.compareQrAndOcr(
             mapOf("full_name" to "NGUYỄN VĂN MẪU", "dob" to "1996-01-01", "vehicle_class" to listOf("A1", "B2")),
             mapOf("full_name" to "NGUYỄN VĂN MẪU", "dob" to "1996-01-01", "vehicle_class" to listOf("A1")),
         )
@@ -246,16 +246,16 @@ class CccdQrBackendTest {
     fun `semicolon GPLX supports unlimited expiry and an optional lookup link`() {
         val payload = "790123456789;NGUYỄN VĂN MẪU;01011996;A1;30102025;Không thời hạn;Phú Thọ"
         for (suffix in listOf("", "\nhttps://gplx.csgt.bocongan.gov.vn/\u00a0", "\r\nhttps://gplx.csgt.bocongan.gov.vn/")) {
-            val result = CccdQrParser.parse(payload + suffix, slot = "gplx_back", today = LocalDate.of(2026, 11, 20))
-            assertEquals(CccdQrStatus.DECODED_VALID, result.status)
+            val result = DocumentQrParser.parse(payload + suffix, slot = "gplx_back", today = LocalDate.of(2026, 11, 20))
+            assertEquals(DocumentQrStatus.DECODED_VALID, result.status)
             assertEquals("790123456789", result.fields["id_number"])
             assertEquals("1996-01-01", result.fields["dob"])
             assertEquals("2025-10-30", result.fields["issue_date"])
             assertEquals(listOf("A1"), result.fields["vehicle_class"])
             assertEquals(mapOf("no_expiry" to true, "expiry_date" to null), result.fields["expiry"])
         }
-        val fixed = CccdQrParser.parse(payload.replace("Không thời hạn", "30102035"), slot = "gplx_back")
-        assertEquals(CccdQrStatus.DECODED_VALID, fixed.status)
+        val fixed = DocumentQrParser.parse(payload.replace("Không thời hạn", "30102035"), slot = "gplx_back")
+        assertEquals(DocumentQrStatus.DECODED_VALID, fixed.status)
         assertEquals("2035-10-30", fixed.fields["expiry"])
         for (invalid in listOf(
             payload.replace("30102025", "31112025"),
@@ -264,7 +264,7 @@ class CccdQrBackendTest {
             payload + ";EXTRA",
             payload + "\nDữ liệu lạ",
         )) {
-            assertEquals(CccdQrStatus.INVALID_FORMAT, CccdQrParser.parse(invalid, slot = "gplx_back").status)
+            assertEquals(DocumentQrStatus.INVALID_FORMAT, DocumentQrParser.parse(invalid, slot = "gplx_back").status)
         }
     }
 

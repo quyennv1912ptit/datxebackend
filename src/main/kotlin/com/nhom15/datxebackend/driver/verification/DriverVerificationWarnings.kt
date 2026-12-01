@@ -4,6 +4,9 @@ import java.text.Normalizer
 import java.time.LocalDate
 import java.time.ZoneId
 
+
+// Đọc vào toàn bộ dữ liê như số cccd đã được kháo, tên, ns, gplx, hồ sơ đã confirm trước đó để so sánh chéo
+
 data class IdentityVerificationContext(
     val lockedCccdId: String? = null,
     val lockedFullName: String? = null,
@@ -29,6 +32,33 @@ data class VerificationWarningDto(
     val blocksActivation: Boolean,
 )
 
+/**
+ * {
+  "success": true,
+  "data": {
+    "slot": "cccd_front",
+    "ocrStatus": "OCR_READ",
+    "warnings": ["IMAGE_BLURRY", "DETECTOR_NO_BOX"],
+    "conflictFields": ["full_name"],
+    "fieldStatuses": { "gplx_expiry": "OCR_MISSING" },
+    "candidates": [
+      { "fieldKey": "id_number", "source": "OCR", "parseStatus": "parsed", "validationStatus": "valid", "candidateValue": "001234567890" },
+      { "fieldKey": "full_name", "source": "OCR", "parseStatus": "parsed", "validationStatus": "valid", "candidateValue": "NGUYEN VAN A", "conflict": true }
+    ],
+    "qr": {
+      "status": "DECODED_VALID",
+      "fields": { "id_number": "001234567890", "full_name": "NGUYỄN VĂN A", "dob": "1998-05-10" }
+    }
+  }
+}
+
+  
+ */
+
+/**
+ * Rule engine tổng hợp danh sách cảnh báo có cấu trúc (`INFO`, `WARNING`, `CRITICAL`, `BLOCKING`)
+ * từ ảnh tải lên, OCR/Detector, QR, thông tin xác nhận, khuôn mặt, khóa danh tính và trùng tài khoản.
+ */
 object DriverVerificationWarnings {
     val ALL_SLOTS = setOf("cccd_front", "cccd_back", "gplx_front", "gplx_back", "selfie")
     val REQUIRED_SLOTS = listOf("cccd_front", "cccd_back", "gplx_front", "gplx_back", "selfie")
@@ -114,9 +144,11 @@ object DriverVerificationWarnings {
         ),
     )
 
+    /** Chuẩn hóa họ tên về Unicode NFC, chữ thường và gộp khoảng trắng để so sánh. */
     fun normalizedName(value: String): String =
         Normalizer.normalize(value, Normalizer.Form.NFC).trim().replace(Regex("\\s+"), " ").lowercase()
 
+    /** So sánh 2 họ tên, phân biệt khớp hoàn toàn (`EXACT_MATCH`), chỉ khác dấu (`DIACRITIC_MISMATCH`) và khác tên (`NAME_MISMATCH`). */
     fun nameComparison(left: String?, right: String?): String? {
         if (left.isNullOrBlank() || right.isNullOrBlank()) return null
         val l = normalizedName(left)
@@ -129,6 +161,7 @@ object DriverVerificationWarnings {
         return if (fold(l) == fold(r)) "DIACRITIC_MISMATCH" else "NAME_MISMATCH"
     }
 
+    /** So sánh nhanh họ tên & ngày sinh giữa CCCD và GPLX trong `confirmed` để tạo mã cảnh báo tóm tắt. */
     fun comparisonWarnings(confirmed: Map<String, Any?>?): List<String> {
         if (confirmed == null) return emptyList()
         val cccdName = confirmed["cccd_name"] as? String
@@ -144,6 +177,7 @@ object DriverVerificationWarnings {
         return list
     }
 
+    /** Tổng hợp toàn bộ cảnh báo có cấu trúc (`VerificationWarningDto`) cho hồ sơ ở phiên bản [revision]. */
     @Suppress("UNCHECKED_CAST")
     fun build(
         payload: Map<String, Any?>,
@@ -200,11 +234,16 @@ object DriverVerificationWarnings {
         val captures = payload["captures"] as? Map<String, Any?> ?: emptyMap()
         val fields = payload["confirmed"] as? Map<String, Any?> ?: emptyMap()
 
+
+
+        // Nếu thiếu bất cứ ảnh nào trong 5 ảnh bắt buộc thì BLOCK
         for (slot in REQUIRED_SLOTS) {
             if (!captures.containsKey(slot)) {
                 add("DOCUMENT_REQUIRED", "CAPTURE", slot = slot, severity = "BLOCKING")
             }
         }
+
+        // Duyệt xem có cảnh báo chất lượng không, nếu có thì add vào CAPTURE code IMAGE_TOO_SMALL
         for ((slot, capObj) in captures) {
             val cap = capObj as? Map<String, Any?> ?: continue
             val quality = cap["quality"] as? Map<String, Any?> ?: continue
@@ -402,7 +441,7 @@ object DriverVerificationWarnings {
 
         for ((qrDoc, qrSlot, qrFields, _) in qrObservations) {
             val ocrPool = if (qrDoc == "GPLX") gplxOcrFields else cccdOcrFields
-            val summary = CccdQrParser.compareQrAndOcr(qrFields, ocrPool)
+            val summary = DocumentQrParser.compareQrAndOcr(qrFields, ocrPool)
             for (key in summary.conflictFields) {
                 val mappedField = FIELD_NAMES[qrDoc]?.get(key) ?: key
                 if (key in summary.diacriticMismatchFields) {
@@ -421,13 +460,14 @@ object DriverVerificationWarnings {
             }
         }
 
+        // đối chiếu cccd và gplx
         for (docType in listOf("CCCD", "GPLX")) {
             val docObs = qrObservations.filter { it.doc == docType }
             for (i in docObs.indices) {
                 for (j in (i + 1) until docObs.size) {
                     val left = docObs[i]
                     val right = docObs[j]
-                    val pairSummary = CccdQrParser.compareQrAndOcr(left.fields, right.fields)
+                    val pairSummary = DocumentQrParser.compareQrAndOcr(left.fields, right.fields)
                     val targetSlot = if (right.slot.endsWith("_back")) right.slot else left.slot
                     for (key in pairSummary.conflictFields) {
                         val mappedField = FIELD_NAMES[docType]?.get(key) ?: key
@@ -567,6 +607,7 @@ object DriverVerificationWarnings {
         return warnings.values.toList()
     }
 
+    /** Parse chuỗi ngày ISO `yyyy-MM-dd` thành [LocalDate], trả `null` nếu không hợp lệ. */
     fun parseDate(value: Any?): LocalDate? {
         val str = value as? String ?: return null
         return runCatching { LocalDate.parse(str.trim()) }.getOrNull()

@@ -307,7 +307,7 @@ class AdminRideRedisReassignTests {
         Mockito.`when`(driverRepo.findByIdForUpdate(10L)).thenReturn(Optional.of(oldDriver))
         Mockito.`when`(driverRepo.findByIdForUpdate(20L)).thenReturn(Optional.of(newDriver))
         Mockito.doReturn(true).`when`(eligibility).mayDriveForRide(
-            anyNonNull(), anyNonNull(), Mockito.anyBoolean(), Mockito.anyBoolean(), anyNonNull(),
+            anyNonNull(), anyNonNull(), Mockito.anyBoolean(), anyNonNull(),
         )
         Mockito.doReturn(false).`when`(rideRepo).existsByDriverIdAndStatusIn(20L, ACTIVE_RIDE_STATUSES)
         Mockito.`when`(stateMachine.adminAssignDriver(99L, 20L, 1L)).thenReturn(reassignedRide to RideStatus.DRIVER_ASSIGNED)

@@ -168,7 +168,6 @@ class VoucherBudgetIntegrityPostgresTests {
             org.mockito.Mockito.any() ?: driver,
             org.mockito.Mockito.any() ?: ride,
             org.mockito.Mockito.anyBoolean(),
-            org.mockito.Mockito.anyBoolean(),
             org.mockito.Mockito.any() ?: java.time.Instant.now(),
         )
 

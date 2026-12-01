@@ -164,7 +164,7 @@ class DriverVerificationIdentityLockTest {
 
         val today = capabilityToday()
         val projection = mock(VerificationProjectionRepository::class.java)
-        val eligibility = DriverVerificationEligibility(projection, null)
+        val eligibility = DriverVerificationEligibility(projection)
         val driver = Driver().apply { id = 11; firebaseUid = "driver-exp"; verificationStatus = "APPROVED" }
 
         val validCar = LicenseEntitlement("B", LicenseValidity.HAS_EXPIRY, today.plusDays(10))
@@ -206,7 +206,7 @@ class DriverVerificationIdentityLockTest {
         SecurityContextHolder.getContext().authentication = UsernamePasswordAuthenticationToken(driver, null)
         try {
             mvc.perform(
-                post("/ekyc/driver-verification/v1/applications/$appId/reverify")
+                post("/api/driver/verification/v1/applications/$appId/reverify")
                     .contentType(org.springframework.http.MediaType.APPLICATION_JSON)
                     .content("""{"revision":3}"""),
             )
@@ -243,7 +243,7 @@ class DriverVerificationIdentityLockTest {
         Flyway.configure().dataSource(ds).schemas(schema).defaultSchema(schema).load().migrate()
 
         val jdbc = JdbcTemplate(ds)
-        val projection = VerificationProjectionRepository(jdbc, mapper, requireSyncCheckpoint = false)
+        val projection = VerificationProjectionRepository(jdbc, mapper)
         val storage = DriverVerificationStorageService(tempDir.toString(), "synthetic-test-key", true)
         val driverState = mutableMapOf<String, Driver>()
         val driversRepo = mock(DriverRepository::class.java)
@@ -276,8 +276,8 @@ class DriverVerificationIdentityLockTest {
         }
 
         val workflow = DriverVerificationWorkflowService(jdbc, mapper, storage, projection, driversRepo)
-        val eligibility = DriverVerificationEligibility(projection, null)
-        val capabilitySvc = DriverCapabilityService(driversRepo, projection, eligibility)
+        val eligibility = DriverVerificationEligibility(projection)
+        val capabilitySvc = DriverCapabilityService(driversRepo, projection)
 
         fun insertDriver(uid: String, phone: String): Driver {
             val id = jdbc.queryForObject(

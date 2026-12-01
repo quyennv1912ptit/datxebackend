@@ -1,7 +1,5 @@
 package com.nhom15.datxebackend.driver.verification
 
-import org.springframework.beans.factory.annotation.Autowired
-import org.springframework.beans.factory.annotation.Value
 import org.springframework.jdbc.core.JdbcTemplate
 import org.springframework.jdbc.core.SqlParameterValue
 import org.springframework.stereotype.Repository
@@ -11,98 +9,47 @@ import java.sql.Types
 import java.time.LocalDate
 import java.util.UUID
 
+enum class VerificationStatus { SUBMITTED, UNDER_REVIEW, APPROVED, REJECTED, NEEDS_MORE_INFO, REVOKED }
+
+enum class LicenseValidity { NO_EXPIRY, HAS_EXPIRY, UNKNOWN, EXPIRED }
+
+data class LicenseEntitlement(
+    val licenseClass: String,
+    val kind: LicenseValidity,
+    val expiresOn: LocalDate?,
+) {
+    /** Đánh giá hiệu lực thực tế của hạng bằng lái tại ngày [today] (còn hạn, vô thời hạn, hết hạn hay không rõ). */
+    fun validity(today: LocalDate): LicenseValidity = when (kind) {
+        LicenseValidity.NO_EXPIRY -> if (expiresOn == null) kind else LicenseValidity.UNKNOWN
+        LicenseValidity.HAS_EXPIRY -> when {
+            expiresOn == null -> LicenseValidity.UNKNOWN
+            expiresOn.isBefore(today) -> LicenseValidity.EXPIRED
+            else -> LicenseValidity.HAS_EXPIRY
+        }
+        else -> kind
+    }
+}
+
+data class DriverVerificationProjection(
+    val status: VerificationStatus,
+    val entitlements: List<LicenseEntitlement>,
+    val cccdExpiresOn: LocalDate? = null,
+    val revision: Long = 0,
+    val capabilities: List<ApprovedCapability> = emptyList(),
+    val enabledGroups: Set<String> = emptySet(),
+    val preferenceVersion: Long = 0,
+)
+
+/**
+ * Repository JDBC quản lý bảng đọc nhanh `driver_verification_projection` và `driver_capability_preferences`.
+ * Chỉ đọc các bản ghi nguồn `native_workflow` và tự động lọc tài khoản đã xóa (`deleted_firebase_uids`).
+ */
 @Repository
-class VerificationProjectionRepository @Autowired constructor(
+class VerificationProjectionRepository(
     private val jdbc: JdbcTemplate,
     private val mapper: ObjectMapper,
-    @Value("\${app.verification-sync.enabled:false}") private val requireSyncCheckpoint: Boolean = true,
 ) {
-    constructor(jdbc: JdbcTemplate, mapper: ObjectMapper) : this(jdbc, mapper, true)
-
-    fun cursor(): Long = checkpoint().cursor
-
-    fun synchronizedHead(): VerificationHead? = jdbc.query(
-        if (requireSyncCheckpoint) {
-            """SELECT stream_id, cursor_seq FROM verification_sync_checkpoint
-               WHERE singleton AND caught_up_at > clock_timestamp() - interval '10 seconds'"""
-        } else {
-            """SELECT stream_id, cursor_seq FROM verification_sync_checkpoint WHERE singleton"""
-        },
-        { rs, _ -> VerificationHead(rs.getObject("stream_id", UUID::class.java), rs.getLong("cursor_seq")) },
-    ).firstOrNull()
-
-    private data class Checkpoint(val cursor: Long, val stream: UUID?)
-    private fun checkpoint(lock: Boolean = false): Checkpoint = jdbc.query(
-        "SELECT cursor_seq, stream_id FROM verification_sync_checkpoint WHERE singleton" +
-            if (lock) " FOR UPDATE" else "",
-        { rs, _ -> Checkpoint(rs.getLong("cursor_seq"), rs.getObject("stream_id", UUID::class.java)) },
-    ).single()
-
-    @Transactional
-    fun applyPage(start: Long, feed: VerificationFeed) {
-        val current = checkpoint(lock = true)
-        if (current.cursor != start) return
-        require(current.stream == null || current.stream == feed.streamId) { "Verification stream changed" }
-        require(feed.head >= start)
-        val owners = feed.events.map { it.ownerUid }.distinct()
-        val tombstonedOwners = if (owners.isNotEmpty()) {
-            val marks = owners.joinToString(",") { "?" }
-            jdbc.queryForList("SELECT id FROM drivers WHERE firebase_uid IN ($marks) ORDER BY id FOR UPDATE", *owners.toTypedArray())
-            if (hasTombstoneTable()) {
-                jdbc.queryForList(
-                    "SELECT firebase_uid FROM deleted_firebase_uids WHERE firebase_uid IN ($marks)",
-                    String::class.java,
-                    *owners.toTypedArray(),
-                ).toSet()
-            } else {
-                emptySet()
-            }
-        } else {
-            emptySet()
-        }
-        var cursor = start
-        val today = capabilityToday()
-        for (event in feed.events) {
-            require(event.seq > cursor && event.seq <= feed.head && event.revision >= 0)
-            require(event.ownerUid.isNotBlank() && event.ownerUid.length <= 128)
-            require(event.entitlements.size <= 20)
-            if (event.ownerUid in tombstonedOwners) {
-                cursor = event.seq
-                continue
-            }
-            val existingApplication = jdbc.query(
-                "SELECT application_id FROM driver_verification_projection WHERE owner_uid=? AND synced_workflow",
-                { rs, _ -> rs.getObject(1, UUID::class.java) }, event.ownerUid,
-            ).firstOrNull()
-            require(existingApplication == null || existingApplication == event.applicationId)
-            jdbc.update(
-                """INSERT INTO driver_verification_projection
-                   (owner_uid, application_id, revision, status, entitlements, cccd_expires_on, approved_capabilities, synced_workflow)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, true) ON CONFLICT (owner_uid) DO UPDATE
-                   SET application_id = EXCLUDED.application_id, synced_workflow = true,
-                       revision = EXCLUDED.revision, status = EXCLUDED.status,
-                       entitlements = EXCLUDED.entitlements, cccd_expires_on = EXCLUDED.cccd_expires_on,
-                       approved_capabilities = EXCLUDED.approved_capabilities
-                   WHERE NOT driver_verification_projection.native_workflow AND (
-                       NOT driver_verification_projection.synced_workflow OR (
-                         driver_verification_projection.application_id = EXCLUDED.application_id
-                         AND driver_verification_projection.revision < EXCLUDED.revision
-                       )
-                     )""",
-                event.ownerUid, event.applicationId, event.revision, event.status.name,
-                mapper.writeValueAsString(event.entitlements), event.cccdExpiresOn,
-                mapper.writeValueAsString(grants(event, today)),
-            )
-            cursor = event.seq
-        }
-        require(if (feed.hasMore) cursor > start && cursor < feed.head else cursor == feed.head)
-        jdbc.update(
-            """UPDATE verification_sync_checkpoint SET cursor_seq=?, stream_id=?,
-               caught_up_at=CASE WHEN ? THEN clock_timestamp() ELSE NULL END WHERE singleton""",
-            cursor, feed.streamId, !feed.hasMore,
-        )
-    }
-
+    /** Ghi trực tiếp kết quả xác minh từ Native Workflow (`native_workflow = true`) kèm năng lực nhóm xe tính từ [grants]. */
     @Transactional
     fun upsertDirectProjection(
         ownerUid: String,
@@ -114,17 +61,15 @@ class VerificationProjectionRepository @Autowired constructor(
         capabilityReview: CapabilityReview?,
     ) {
         val today = capabilityToday()
-        val event = VerificationEvent(
-            seq = revision,
+        val granted = grants(
             applicationId = applicationId,
             revision = revision,
-            ownerUid = ownerUid,
             status = status,
             entitlements = entitlements,
             cccdExpiresOn = cccdExpiresOn,
             capabilityReview = capabilityReview,
+            today = today,
         )
-        val granted = grants(event, today)
         jdbc.update(
             """INSERT INTO driver_verification_projection
                (owner_uid, application_id, revision, status, entitlements, cccd_expires_on, approved_capabilities, native_workflow)
@@ -150,13 +95,13 @@ class VerificationProjectionRepository @Autowired constructor(
         )
     }
 
-    fun failed() {
-        jdbc.update("UPDATE verification_sync_checkpoint SET caught_up_at=NULL WHERE singleton")
-    }
-
+    /** Tra cứu projection hiện hành theo `firebaseUid` của tài xế. */
     fun current(ownerUid: String): DriverVerificationProjection? = find("p.owner_uid", ownerUid)
+
+    /** Tra cứu projection hiện hành theo mã hồ sơ `applicationId`. */
     fun forApplication(applicationId: UUID): DriverVerificationProjection? = find("p.application_id", applicationId)
 
+    /** Lưu danh sách nhóm xe tài xế đang bật vào bảng `driver_capability_preferences`. */
     fun savePreferences(driverId: Long, revision: Long, nextVersion: Long, enabled: Set<String>) {
         jdbc.update(
             """INSERT INTO driver_capability_preferences (driver_id, approval_revision, version, enabled_groups)
@@ -205,15 +150,8 @@ class VerificationProjectionRepository @Autowired constructor(
     private fun hasTombstoneTable(): Boolean =
         jdbc.queryForObject("SELECT to_regclass('deleted_firebase_uids') IS NOT NULL", Boolean::class.java) == true
 
+    /** Truy vấn lõi đọc projection của `native_workflow` và loại trừ các tài khoản đã xóa (`deleted_firebase_uids`). */
     private fun find(column: String, value: Any): DriverVerificationProjection? {
-        val provenanceClause = if (requireSyncCheckpoint) {
-            """(p.native_workflow OR (p.synced_workflow AND EXISTS (
-                SELECT 1 FROM verification_sync_checkpoint c
-                WHERE c.singleton AND c.caught_up_at > clock_timestamp() - interval '10 seconds'
-            )))"""
-        } else {
-            "p.native_workflow"
-        }
         val tombstoneClause = if (hasTombstoneTable()) {
             " AND NOT EXISTS (SELECT 1 FROM deleted_firebase_uids t WHERE t.firebase_uid = p.owner_uid)"
         } else {
@@ -225,7 +163,7 @@ class VerificationProjectionRepository @Autowired constructor(
                FROM driver_verification_projection p
                LEFT JOIN drivers d ON d.firebase_uid=p.owner_uid
                LEFT JOIN driver_capability_preferences prefs ON prefs.driver_id=d.id AND prefs.approval_revision=p.revision
-               WHERE $column=? AND $provenanceClause$tombstoneClause""",
+               WHERE $column=? AND p.native_workflow$tombstoneClause""",
             { rs, _ ->
                 val factory = mapper.typeFactory
                 fun <T> readList(columnName: String, element: Class<T>): List<T> =

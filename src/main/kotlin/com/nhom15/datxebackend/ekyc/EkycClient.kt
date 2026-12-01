@@ -35,6 +35,32 @@ enum class EkycOcrMode(val wireName: String) {
     CLASSIFY_ONLY("classify_only"),
 }
 
+/**
+ * HTTP client giao tiếp với Modal eKYC AI Engine để trích xuất OCR/QR giấy tờ và đánh giá khuôn mặt.
+ * Tích hợp sẵn bộ nhớ đệm theo SHA-256 (TTL 15 phút), kiểm soát đồng thời `Semaphore(2)` và retry có deadline.
+ */
+
+/**
+ * {
+"success": true,
+    "data": {
+        "slot": "cccd_front",
+        "ocrStatus": "OCR_READ",
+        "warnings": ["IMAGE_BLURRY", "DETECTOR_NO_BOX"],
+        "conflictFields": ["full_name"],
+        "fieldStatuses": { "gplx_expiry": "OCR_MISSING" },
+        "candidates": [
+            { "fieldKey": "id_number", "source": "OCR", "parseStatus": "parsed", "validationStatus": "valid", "candidateValue": "001234567890" },
+            { "fieldKey": "full_name", "source": "OCR", "parseStatus": "parsed", "validationStatus": "valid", "candidateValue": "NGUYEN VAN A", "conflict": true }
+        ],
+        "qr": {
+                "status": "DECODED_VALID",
+                "fields": { "id_number": "001234567890", "full_name": "NGUYỄN VĂN A", "dob": "1998-05-10" }
+            }
+        }
+    }
+*/
+
 class EkycClient(
     private val upstream: RestClient,
     private val mapper: ObjectMapper,
@@ -49,6 +75,7 @@ class EkycClient(
 
     private data class CachedExtraction(val data: JsonNode, val expiresAtMs: Long)
 
+    /** Gửi ảnh 1 mặt giấy tờ sang Modal để trích xuất OCR + QR (có cache SHA-256, Semaphore và retry). */
     fun extract(
         slot: EkycDocumentSlot,
         mediaType: MediaType,
@@ -123,6 +150,7 @@ class EkycClient(
         }
     }
 
+    /** Đánh giá chất lượng khuôn mặt (`qualityOnly = true`) hoặc đối chiếu 3 cặp ảnh (`qualityOnly = false`). */
     fun evaluateFace(images: Map<String, ByteArray>, qualityOnly: Boolean = true): JsonNode {
         if (!faceComparisonEnabled || images.isEmpty()) {
             return disabledFaceResult(if (!faceComparisonEnabled) "DISABLED" else "MISSING_IMAGE")
@@ -174,6 +202,7 @@ class EkycClient(
         }
     }
 
+    /** Tạo kết quả JSON mặc định `NOT_EVALUATED` khi tính năng khuôn mặt tắt hoặc thiếu ảnh/đồng ý. */
     fun disabledFaceResult(reason: String = "DISABLED"): JsonNode {
         val node = mapper.createObjectNode()
         node.put("mode", "NOT_EVALUATED")
@@ -198,6 +227,7 @@ class EkycClient(
 
     private class RetryableUpstreamException(val code: ErrorCode) : RuntimeException()
 
+    /** Thực thi lời gọi upstream với vòng lặp retry tuyến tính (250ms * attempt) có kiểm soát tổng deadline. */
     private fun <T> executeWithRetry(call: () -> T): T {
         val attempts = maxRetries.coerceIn(0, 2) + 1
         val startedNanos = clockNanos()
@@ -235,6 +265,7 @@ class EkycClient(
         throw lastError ?: AppException(ErrorCode.EKYC_UNAVAILABLE)
     }
 
+    /** Lưu kết quả trích xuất vào cache trong RAM (tối đa 256 mục, TTL 15 phút). */
     private fun cacheExtraction(key: String, data: JsonNode, now: Long) {
         if (extractionCache.size >= EXTRACTION_CACHE_MAX_ENTRIES) {
             extractionCache.entries.removeIf { it.value.expiresAtMs <= now }
@@ -245,6 +276,7 @@ class EkycClient(
         extractionCache[key] = CachedExtraction(data, now + EXTRACTION_CACHE_TTL_MS)
     }
 
+    /** Tính chuỗi băm SHA-256 dạng hex dùng làm khóa cache cho ảnh. */
     private fun sha256Hex(bytes: ByteArray): String =
         MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
 }

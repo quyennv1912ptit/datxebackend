@@ -28,10 +28,8 @@ import kotlin.test.assertTrue
 
 class DriverRideEligibilityTest {
     private val source = mock(VerificationProjectionRepository::class.java)
-    private val sync = mock(VerificationSync::class.java)
-    private val eligibility = DriverVerificationEligibility(source, sync)
+    private val eligibility = DriverVerificationEligibility(source)
     private val application = UUID.randomUUID()
-    private val head = VerificationHead(UUID.randomUUID(), 2)
     private val now = Instant.parse("2026-11-16T15:00:00Z")
     private val tomorrowInVietnam = Instant.parse("2026-11-16T17:30:00Z")
     private val driver = Driver().apply { firebaseUid = "synthetic"; status = DriverStatus.ONLINE }
@@ -57,8 +55,6 @@ class DriverRideEligibilityTest {
         )
 
     private fun stub(value: DriverVerificationProjection) {
-        `when`(source.synchronizedHead()).thenReturn(head)
-        `when`(sync.confirms(head)).thenReturn(true)
         `when`(source.current(driver.firebaseUid)).thenReturn(value)
     }
 
@@ -92,7 +88,7 @@ class DriverRideEligibilityTest {
     }
 
     @Test
-    fun `pending revoked disabled or unsynchronized evidence rejects an otherwise identical trip`() {
+    fun `pending revoked disabled or expired evidence rejects an otherwise identical trip`() {
         driver.onlineVehicleType = VehicleType.CAR
         val trip = ride(VehicleType.CAR, Transmission.AUTO, "car-auto")
         for (change in listOf(record.copy(status = VerificationStatus.SUBMITTED),
@@ -102,8 +98,7 @@ class DriverRideEligibilityTest {
             stub(change)
             assertFalse(permits(trip))
         }
-        stub(record)
-        `when`(sync.confirms(head)).thenReturn(false)
+        `when`(source.current(driver.firebaseUid)).thenReturn(null)
         assertFalse(permits(trip))
     }
     @Test

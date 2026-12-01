@@ -135,7 +135,6 @@ class DriverStateConsistencyTests {
     fun `F-044 DriverCapabilityService blocks disabling while BUSY and removes Redis GEO when ONLINE flips OFFLINE`() {
         val driverRepo = Mockito.mock(DriverRepository::class.java)
         val projectionRepo = Mockito.mock(VerificationProjectionRepository::class.java)
-        val eligibility = Mockito.mock(DriverVerificationEligibility::class.java)
         val locationService = Mockito.mock(LocationService::class.java)
         val userCache = Mockito.mock(AuthenticatedUserCache::class.java)
 
@@ -159,7 +158,6 @@ class DriverStateConsistencyTests {
             preferenceVersion = 1L,
         )
         Mockito.`when`(projectionRepo.current("drv-30")).thenReturn(record)
-        Mockito.`when`(eligibility.currentAtSource()).thenReturn(true)
 
         val busyDriver = Driver().apply {
             id = 30L
@@ -169,7 +167,7 @@ class DriverStateConsistencyTests {
         }
         Mockito.`when`(driverRepo.findByIdForUpdate(30L)).thenReturn(Optional.of(busyDriver))
 
-        val service = DriverCapabilityService(driverRepo, projectionRepo, eligibility, locationService, userCache)
+        val service = DriverCapabilityService(driverRepo, projectionRepo, locationService, userCache)
         val actor = AuthUser(30L, "drv-30", Role.DRIVER, "Driver 30", null, null, "BUSY")
 
         assertThatThrownBy {

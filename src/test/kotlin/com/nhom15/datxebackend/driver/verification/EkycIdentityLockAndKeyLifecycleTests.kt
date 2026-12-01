@@ -181,7 +181,7 @@ class EkycIdentityLockAndKeyLifecycleTests {
         val cccd = "001206000099"
         val legacyUnprefixedSecret = MessageDigest.getInstance("SHA-256")
             .digest("shared-secret".toByteArray(StandardCharsets.UTF_8))
-        val legacyStoredHmac = CccdQrParser.computeLookupHmac(cccd, legacyUnprefixedSecret)
+        val legacyStoredHmac = DocumentQrParser.computeLookupHmac(cccd, legacyUnprefixedSecret)
 
         val legacyJdbc = StubJdbcTemplate { _, _ -> listOf(listOf(null, null, legacyStoredHmac, null)) }
         val svcUpgraded = DriverVerificationWorkflowService(
@@ -195,7 +195,7 @@ class EkycIdentityLockAndKeyLifecycleTests {
 
         val prevDomainSecret = MessageDigest.getInstance("SHA-256")
             .digest("ptitgo:verification:lookup-hmac:v1:shared-secret".toByteArray(StandardCharsets.UTF_8))
-        val prevDomainHmac = CccdQrParser.computeLookupHmac(cccd, prevDomainSecret)
+        val prevDomainHmac = DocumentQrParser.computeLookupHmac(cccd, prevDomainSecret)
         val rotatedJdbc = StubJdbcTemplate { _, _ -> listOf(listOf(null, null, null, prevDomainHmac)) }
         val svcRotated = DriverVerificationWorkflowService(
             rotatedJdbc, mapper, storage, projection, drivers,

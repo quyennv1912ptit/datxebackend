@@ -54,6 +54,10 @@ data class SubmitBody(
     val warningAcknowledgementRevision: Long? = null,
 )
 
+/**
+ * REST Controller chính của quy trình xác minh tài xế (19 endpoints cho Driver và Admin).
+ * Sử dụng chuẩn route `/api/driver/verification/v1/...` cho tài xế, `/api/admin/verification/v1/...` cho admin và chuẩn hóa phản hồi lỗi.
+ */
 @RestController
 class DriverVerificationWorkflowController(
     private val service: DriverVerificationWorkflowService,
@@ -83,20 +87,23 @@ class DriverVerificationWorkflowController(
                 "status" to status,
             ),
         )
+    /** Trả về cấu hình tính năng xác minh đang bật trên server (ví dụ so khớp khuôn mặt). */
+    @GetMapping("/api/driver/verification/v1/config")
+    @PreAuthorize("hasRole('DRIVER')")
+    fun config(): Map<String, Any?> = ok(service.config())
 
-    @GetMapping("/ekyc/driver-verification/v1/me", "/api/driver/verification/v1/me")
-    @PreAuthorize("hasAnyRole('DRIVER','ADMIN')")
-    fun me(@CurrentUser actor: AuthUser): Map<String, Any?> = ok(service.me(actor))
-
-    @PostMapping("/ekyc/driver-verification/v1/applications", "/api/driver/verification/v1/applications")
+    /** Tài xế tạo hồ sơ xác minh `DRAFT` mới (hoặc nhận hồ sơ hiện có). */
+    @PostMapping("/api/driver/verification/v1/applications")
     @PreAuthorize("hasRole('DRIVER')")
     fun create(@CurrentUser actor: AuthUser): Map<String, Any?> = ok(service.create(actor))
 
-    @GetMapping("/ekyc/driver-verification/v1/applications", "/api/driver/verification/v1/applications")
+    /** Tài xế lấy danh sách hồ sơ của chính mình. */
+    @GetMapping("/api/driver/verification/v1/applications")
     @PreAuthorize("hasRole('DRIVER')")
     fun listMine(@CurrentUser actor: AuthUser): Map<String, Any?> = ok(service.list(actor, 1, 0, review = false))
 
-    @GetMapping("/ekyc/driver-verification/v1/applications/{applicationId}", "/api/driver/verification/v1/applications/{applicationId}")
+    /** Tài xế xem chi tiết hồ sơ (hoặc bản nộp cũ qua tham số `snapshot`). */
+    @GetMapping("/api/driver/verification/v1/applications/{applicationId}")
     @PreAuthorize("hasRole('DRIVER')")
     fun detail(
         @CurrentUser actor: AuthUser,
@@ -104,10 +111,8 @@ class DriverVerificationWorkflowController(
         @RequestParam(required = false) snapshot: Long?,
     ): Map<String, Any?> = ok(service.detail(actor, applicationId, snapshotRevision = snapshot, review = false))
 
-    @PutMapping(
-        "/ekyc/driver-verification/v1/applications/{applicationId}/captures/{slot}",
-        "/api/driver/verification/v1/applications/{applicationId}/captures/{slot}",
-    )
+    /** Tài xế tải lên hoặc thay thế ảnh cho 1 trong 5 slot (JPEG/PNG/WebP ≤ 8 MB). */
+    @PutMapping("/api/driver/verification/v1/applications/{applicationId}/captures/{slot}")
     @PreAuthorize("hasRole('DRIVER')")
     fun replaceCapture(
         @CurrentUser actor: AuthUser,
@@ -134,10 +139,8 @@ class DriverVerificationWorkflowController(
         return ok(service.replaceCapture(actor, applicationId, slot, revision, mime, bytes))
     }
 
-    @GetMapping(
-        "/ekyc/driver-verification/v1/applications/{applicationId}/captures/{slot}",
-        "/api/driver/verification/v1/applications/{applicationId}/captures/{slot}",
-    )
+    /** Tài xế xem lại ảnh đã tải (trả byte nhị phân kèm `Cache-Control: no-store, private`). */
+    @GetMapping("/api/driver/verification/v1/applications/{applicationId}/captures/{slot}")
     @PreAuthorize("hasRole('DRIVER')")
     fun capturePreview(
         @CurrentUser actor: AuthUser,
@@ -153,10 +156,8 @@ class DriverVerificationWorkflowController(
             .body(bytes)
     }
 
-    @PostMapping(
-        "/ekyc/driver-verification/v1/applications/{applicationId}/extract/{slot}",
-        "/api/driver/verification/v1/applications/{applicationId}/extract/{slot}",
-    )
+    /** Tài xế kích hoạt trích xuất OCR + QR cho 1 mặt giấy tờ. */
+    @PostMapping("/api/driver/verification/v1/applications/{applicationId}/extract/{slot}")
     @PreAuthorize("hasRole('DRIVER')")
     fun extract(
         @CurrentUser actor: AuthUser,
@@ -165,10 +166,8 @@ class DriverVerificationWorkflowController(
         @RequestBody body: RevisionBody,
     ): Map<String, Any?> = ok(service.extractSlot(actor, applicationId, slot, body.revision))
 
-    @PostMapping(
-        "/ekyc/driver-verification/v1/applications/{applicationId}/qr-scan",
-        "/api/driver/verification/v1/applications/{applicationId}/qr-scan",
-    )
+    /** Tài xế gửi chuỗi QR quét trực tiếp từ camera cho CCCD hoặc GPLX. */
+    @PostMapping("/api/driver/verification/v1/applications/{applicationId}/qr-scan")
     @PreAuthorize("hasRole('DRIVER')")
     fun qrScan(
         @CurrentUser actor: AuthUser,
@@ -176,10 +175,8 @@ class DriverVerificationWorkflowController(
         @RequestBody body: QrScanBody,
     ): Map<String, Any?> = ok(service.submitQrLiveScan(actor, applicationId, body))
 
-    @PutMapping(
-        "/ekyc/driver-verification/v1/applications/{applicationId}/confirmation",
-        "/api/driver/verification/v1/applications/{applicationId}/confirmation",
-    )
+    /** Tài xế xác nhận các trường thông tin định danh và GPLX trước khi nộp. */
+    @PutMapping("/api/driver/verification/v1/applications/{applicationId}/confirmation")
     @PreAuthorize("hasRole('DRIVER')")
     fun confirm(
         @CurrentUser actor: AuthUser,
@@ -187,10 +184,8 @@ class DriverVerificationWorkflowController(
         @RequestBody body: ConfirmationBody,
     ): Map<String, Any?> = ok(service.confirmFields(actor, applicationId, body.revision, body.details))
 
-    @PostMapping(
-        "/ekyc/driver-verification/v1/applications/{applicationId}/face-quality",
-        "/api/driver/verification/v1/applications/{applicationId}/face-quality",
-    )
+    /** Tài xế kiểm tra nhanh chất lượng khuôn mặt trên 3 ảnh chân dung (`qualityOnly = true`). */
+    @PostMapping("/api/driver/verification/v1/applications/{applicationId}/face-quality")
     @PreAuthorize("hasRole('DRIVER')")
     fun faceQuality(
         @CurrentUser actor: AuthUser,
@@ -198,10 +193,8 @@ class DriverVerificationWorkflowController(
         @RequestBody body: FaceQualityBody,
     ): Map<String, Any?> = ok(service.faceQuality(actor, applicationId, body.revision, body.faceConsentVersion))
 
-    @PostMapping(
-        "/ekyc/driver-verification/v1/applications/{applicationId}/submit",
-        "/api/driver/verification/v1/applications/{applicationId}/submit",
-    )
+    /** Tài xế nộp hồ sơ xác minh (bắt buộc header `Idempotency-Key` chống nộp trùng). */
+    @PostMapping("/api/driver/verification/v1/applications/{applicationId}/submit")
     @PreAuthorize("hasRole('DRIVER')")
     fun submit(
         @CurrentUser actor: AuthUser,
@@ -219,10 +212,8 @@ class DriverVerificationWorkflowController(
         ),
     )
 
-    @PostMapping(
-        "/ekyc/driver-verification/v1/applications/{applicationId}/reverify",
-        "/api/driver/verification/v1/applications/{applicationId}/reverify",
-    )
+    /** Tài xế mở bản nháp cập nhật lại giấy tờ từ hồ sơ `APPROVED` hoặc `REJECTED`. */
+    @PostMapping("/api/driver/verification/v1/applications/{applicationId}/reverify")
     @PreAuthorize("hasRole('DRIVER')")
     fun reverify(
         @CurrentUser actor: AuthUser,
@@ -230,10 +221,8 @@ class DriverVerificationWorkflowController(
         @RequestBody body: RevisionBody,
     ): Map<String, Any?> = ok(service.reverify(actor, applicationId, body.revision))
 
-    @PostMapping(
-        "/ekyc/driver-verification/v1/applications/{applicationId}/cancel-reverify",
-        "/api/driver/verification/v1/applications/{applicationId}/cancel-reverify",
-    )
+    /** Tài xế hủy bản nháp re-verify và khôi phục lại trạng thái `APPROVED` trước đó. */
+    @PostMapping("/api/driver/verification/v1/applications/{applicationId}/cancel-reverify")
     @PreAuthorize("hasRole('DRIVER')")
     fun cancelReverify(
         @CurrentUser actor: AuthUser,
@@ -241,7 +230,8 @@ class DriverVerificationWorkflowController(
         @RequestBody body: RevisionBody,
     ): Map<String, Any?> = ok(service.cancelReverify(actor, applicationId, body.revision))
 
-    @GetMapping("/ekyc/driver-verification/v1/admin/applications", "/api/admin/verification/v1/applications")
+    /** Admin lấy danh sách các hồ sơ đã từng nộp (phân trang `limit` 1..100). */
+    @GetMapping("/api/admin/verification/v1/applications")
     @PreAuthorize("hasRole('ADMIN')")
     fun adminList(
         @CurrentUser actor: AuthUser,
@@ -249,7 +239,8 @@ class DriverVerificationWorkflowController(
         @RequestParam(defaultValue = "0") offset: Int,
     ): Map<String, Any?> = ok(service.list(actor, limit.coerceIn(1, 100), offset.coerceAtLeast(0), review = true))
 
-    @GetMapping("/ekyc/driver-verification/v1/admin/review-queue", "/api/admin/verification/v1/review-queue")
+    /** Admin xem hàng đợi xét duyệt (ưu tiên hồ sơ `SUBMITTED`/`UNDER_REVIEW` nộp sớm nhất). */
+    @GetMapping("/api/admin/verification/v1/review-queue")
     @PreAuthorize("hasRole('ADMIN')")
     fun reviewQueue(
         @CurrentUser actor: AuthUser,
@@ -267,10 +258,8 @@ class DriverVerificationWorkflowController(
         ),
     )
 
-    @GetMapping(
-        "/ekyc/driver-verification/v1/admin/applications/{applicationId}",
-        "/api/admin/verification/v1/applications/{applicationId}",
-    )
+    /** Admin xem chi tiết hồ sơ (kèm CCCD gốc, danh sách bản nộp và các trường đã thay đổi). */
+    @GetMapping("/api/admin/verification/v1/applications/{applicationId}")
     @PreAuthorize("hasRole('ADMIN')")
     fun adminDetail(
         @CurrentUser actor: AuthUser,
@@ -278,10 +267,8 @@ class DriverVerificationWorkflowController(
         @RequestParam(required = false) snapshot: Long?,
     ): Map<String, Any?> = ok(service.detail(actor, applicationId, snapshotRevision = snapshot, review = true))
 
-    @GetMapping(
-        "/ekyc/driver-verification/v1/admin/applications/{applicationId}/captures/{slot}",
-        "/api/admin/verification/v1/applications/{applicationId}/captures/{slot}",
-    )
+    /** Admin tải ảnh nhị phân của hồ sơ để đối chiếu trực tiếp. */
+    @GetMapping("/api/admin/verification/v1/applications/{applicationId}/captures/{slot}")
     @PreAuthorize("hasRole('ADMIN')")
     fun adminCapture(
         @CurrentUser actor: AuthUser,
@@ -296,10 +283,8 @@ class DriverVerificationWorkflowController(
             .body(bytes)
     }
 
-    @PostMapping(
-        "/ekyc/driver-verification/v1/admin/applications/{applicationId}/face-comparison",
-        "/api/admin/verification/v1/applications/{applicationId}/face-comparison",
-    )
+    /** Admin chạy đối chiếu khuôn mặt 3 cặp ảnh (`qualityOnly = false`) trên bản nộp. */
+    @PostMapping("/api/admin/verification/v1/applications/{applicationId}/face-comparison")
     @PreAuthorize("hasRole('ADMIN')")
     fun faceComparison(
         @CurrentUser actor: AuthUser,
@@ -307,10 +292,8 @@ class DriverVerificationWorkflowController(
         @RequestBody body: FaceComparisonBody,
     ): Map<String, Any?> = ok(service.faceComparison(actor, applicationId, body.revision, body.submissionRevision))
 
-    @PostMapping(
-        "/ekyc/driver-verification/v1/admin/applications/{applicationId}/decision",
-        "/api/admin/verification/v1/applications/{applicationId}/decision",
-    )
+    /** Admin ra quyết định xét duyệt hồ sơ (`UNDER_REVIEW`, `APPROVED`, `REJECTED`, `NEEDS_MORE_INFO`, `REVOKED`). */
+    @PostMapping("/api/admin/verification/v1/applications/{applicationId}/decision")
     @PreAuthorize("hasRole('ADMIN')")
     fun decision(
         @CurrentUser actor: AuthUser,
