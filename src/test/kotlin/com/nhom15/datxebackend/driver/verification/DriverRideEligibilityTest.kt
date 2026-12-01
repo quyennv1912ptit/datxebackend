@@ -20,6 +20,9 @@ import java.util.UUID
 import java.util.Optional
 import com.nhom15.datxebackend.config.properties.MatchingProperties
 import com.nhom15.datxebackend.driver.repository.DriverRepository
+import com.nhom15.datxebackend.matching.service.DispatchStateStore
+import com.nhom15.datxebackend.common.port.NearbyDriverQueryPort
+import com.nhom15.datxebackend.ride.repository.DispatchOfferRepository
 import com.nhom15.datxebackend.matching.service.DriverSelectionService
 import com.nhom15.datxebackend.ride.repository.RideRepository
 import org.springframework.data.redis.core.StringRedisTemplate
@@ -118,9 +121,9 @@ class DriverRideEligibilityTest {
         `when`(drivers.findByIdForUpdate(7)).thenReturn(Optional.of(driver))
         `when`(rides.findByIdForUpdate(91)).thenReturn(Optional.of(trip))
         val selection = DriverSelectionService(drivers, MatchingProperties(),
-            verification = eligibility, redis = mock(StringRedisTemplate::class.java), rides = rides)
+            verification = eligibility, state = mock(DispatchStateStore::class.java),
+            nearbyDriverQueryPort = mock(NearbyDriverQueryPort::class.java), offers = mock(DispatchOfferRepository::class.java), rides = rides)
         stub(record.copy(enabledGroups = emptySet()))
         assertFalse(selection.recordOfferIfEligible(trip, 7) { error("Record must not be called") })
     }
 }
-

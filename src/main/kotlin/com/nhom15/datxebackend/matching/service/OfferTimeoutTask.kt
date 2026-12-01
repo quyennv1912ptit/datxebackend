@@ -12,8 +12,12 @@ class OfferTimeoutTask(
     private val dispatchService: RideDispatchService,
     private val properties: MatchingProperties,
 ) {
+    /**
+     * Xóa mục đã xử lý khỏi chỉ mục để lượt quét sau không lên lịch lại từ cùng mục đó.
+     */
     @Scheduled(fixedDelayString = "\${app.matching.timeout-poll-ms:1000}")
     fun handleExpiredOffers() {
+        // Lùi mốc quét để chỉ lấy lời mời đã qua cả hạn phản hồi lẫn thời gian đệm.
         val now = (System.currentTimeMillis() - properties.offerGrace.toMillis()).toDouble()
         redisTemplate.opsForZSet().rangeByScore(RedisKeys.DISPATCH_TIMEOUTS, 0.0, now, 0, 100)?.forEach { member ->
             val rideId = member.substringBefore(':').toLongOrNull()

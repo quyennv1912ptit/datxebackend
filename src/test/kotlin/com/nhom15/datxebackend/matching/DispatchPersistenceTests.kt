@@ -9,7 +9,10 @@ import com.nhom15.datxebackend.common.enums.Transmission
 import com.nhom15.datxebackend.common.enums.VehicleType
 import com.nhom15.datxebackend.common.redis.RedisKeys
 import com.nhom15.datxebackend.config.properties.MatchingProperties
-import com.nhom15.datxebackend.matching.service.OfferReleaseService
+import com.nhom15.datxebackend.matching.service.DispatchStateStore
+import com.nhom15.datxebackend.matching.service.DriverSelectionService
+import com.nhom15.datxebackend.matching.service.RideOfferBuilder
+import com.nhom15.datxebackend.matching.service.OfferLifecycleService
 import com.nhom15.datxebackend.notification.api.NotificationPort
 import com.nhom15.datxebackend.ride.entity.Ride
 import com.nhom15.datxebackend.ride.entity.RideType
@@ -149,9 +152,10 @@ class DispatchPersistenceTests {
             ))
         }
         val redis = mock(StringRedisTemplate::class.java)
-        val service = OfferReleaseService(
-            redis, MatchingProperties(), DispatchOfferRepository(releaseJdbc),
-            mock(NotificationPort::class.java), rides, JdbcTransactionManager(dataSource),
+        val service = OfferLifecycleService(
+            DispatchStateStore(redis, MatchingProperties()), MatchingProperties(), DispatchOfferRepository(releaseJdbc),
+            mock(NotificationPort::class.java), rides, mock(DriverSelectionService::class.java), mock(RideOfferBuilder::class.java),
+                java.time.Clock.systemUTC(), JdbcTransactionManager(dataSource),
         )
         val offer = DispatchOffer(UUID.randomUUID().toString(), 42, 7, Instant.now().plusSeconds(30))
         val offers = DispatchOfferRepository(jdbc)
@@ -200,9 +204,10 @@ class DispatchPersistenceTests {
             `when`(rides.findByIdForUpdate(42)).thenReturn(Optional.of(searching))
             `when`(rides.findByIdForUpdate(43)).thenReturn(Optional.of(searching))
             val offers = DispatchOfferRepository(jdbc)
-            val service = OfferReleaseService(
-                redis, MatchingProperties(), offers, mock(NotificationPort::class.java),
-                rides, JdbcTransactionManager(jdbc.dataSource!!),
+            val service = OfferLifecycleService(
+                DispatchStateStore(redis, MatchingProperties()), MatchingProperties(), offers, mock(NotificationPort::class.java),
+                rides, mock(DriverSelectionService::class.java), mock(RideOfferBuilder::class.java),
+                java.time.Clock.systemUTC(), JdbcTransactionManager(jdbc.dataSource!!),
             )
             val token = UUID.randomUUID().toString()
             assertTrue(offers.record(DispatchOffer(token, 42, 7, Instant.now().plusSeconds(30))))

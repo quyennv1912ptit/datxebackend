@@ -9,6 +9,10 @@ import com.nhom15.datxebackend.driver.entity.Driver
 import com.nhom15.datxebackend.driver.repository.DriverRepository
 import com.nhom15.datxebackend.driver.verification.*
 import com.nhom15.datxebackend.config.properties.MatchingProperties
+import com.nhom15.datxebackend.matching.service.DispatchStateStore
+import com.nhom15.datxebackend.common.port.NearbyDriverQueryPort
+import com.nhom15.datxebackend.ride.repository.DispatchOfferRepository
+import com.nhom15.datxebackend.ride.repository.RideRepository
 import com.nhom15.datxebackend.matching.service.DriverSelectionService
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertTrue
@@ -20,7 +24,9 @@ class DriverSelectionTests {
     private val driverRepository = Mockito.mock(DriverRepository::class.java)
     private val projection = Mockito.mock(VerificationProjectionRepository::class.java)
     private val service = DriverSelectionService(driverRepository, MatchingProperties(),
-        verification = DriverVerificationEligibility(projection))
+        verification = DriverVerificationEligibility(projection), state = Mockito.mock(DispatchStateStore::class.java),
+        nearbyDriverQueryPort = Mockito.mock(NearbyDriverQueryPort::class.java), offers = Mockito.mock(DispatchOfferRepository::class.java),
+        rides = Mockito.mock(RideRepository::class.java))
 
     private val nearby = listOf(
         NearbyDriver(driverId = 2, distanceKm = 0.4, location = GeoPoint(21.0285, 105.8542)),

@@ -18,6 +18,9 @@ class RideCancellationService(
     private val notificationPort: NotificationPort,
     private val offers: DispatchOfferRepository,
 ) {
+    /**
+     * Thu hồi lời mời đang chờ khi chuyến chuyển sang trạng thái kết thúc mà chưa gán tài xế.
+     */
     @TransactionalEventListener(phase = TransactionPhase.AFTER_COMMIT, fallbackExecution = true)
     fun onStatusChanged(e: RideStatusChanged) {
         if (!e.to.terminal || e.driverId != null) return   // đã có tài xế thì DriverReleaseService lo
@@ -28,6 +31,7 @@ class RideCancellationService(
             listOf(RedisKeys.rideState(id), RedisKeys.DISPATCH_TIMEOUTS, RedisKeys.rideCandidates(id), RedisKeys.GEO_KEY),
             id
         )
+        // Đóng lời mời trong cơ sở dữ liệu kể cả khi Redis đã mất thông tin giữ chỗ.
         offers.closeRide(e.rideId)
         redisTemplate.delete(listOf(RedisKeys.rideRejected(id), RedisKeys.rideCandidates(id), RedisKeys.rideCurrentOffer(id)))
         if (!offeredDriver.isNullOrEmpty()) {

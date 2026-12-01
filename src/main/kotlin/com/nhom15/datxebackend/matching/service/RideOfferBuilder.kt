@@ -28,6 +28,10 @@ class RideOfferBuilder(
     private val customerRepository: CustomerRepository,
     private val properties: MatchingProperties,
 ) {
+    /**
+     * Tạo dữ liệu lời mời gồm điểm đón, điểm trả, thời gian, giá dự kiến và số tiền tài xế nhận.
+     * Nếu thiếu vị trí tài xế, vẫn trả về lời mời nhưng bỏ trống khoảng cách và thời gian đến điểm đón.
+     */
     fun build(rideId: Long, driverId: Long, expiresAt: Long, offerId: String = ""): RideOfferPayload {
         val ride = rideRepository.findByIdOrNull(rideId)
             ?: throw NotFoundException(message = "Không tìm thấy chuyến $rideId")
@@ -66,6 +70,7 @@ class RideOfferBuilder(
             etaToPickupMin = toPickupKm?.let(::minutesFor),
             tripDistanceKm = round1(tripKm),
             estDurationMin = tripMin,
+            // Giá dự kiến đã trừ ưu đãi. Thu nhập tài xế được tính từ giá gốc.
             fareEstimate = (ride.fareEstimate - ride.discountAmount).coerceAtLeast(0).roundToNearestThousandVnd(),
             driverEarning = WalletService.driverNetEarning(ride.fareEstimate),
             paymentMethod = ride.paymentMethod,
@@ -80,9 +85,11 @@ class RideOfferBuilder(
         )
     }
 
+    /** Ước tính số phút theo tốc độ trung bình, làm tròn lên và trả ít nhất một phút. */
     private fun minutesFor(km: Double): Int =
         ceil(km / AVG_SPEED_KMH * 60).toInt().coerceAtLeast(1)
 
+    /** Làm tròn giá trị tới một chữ số thập phân. */
     private fun round1(x: Double): Double = (x * 10).roundToInt() / 10.0
 
     private companion object {

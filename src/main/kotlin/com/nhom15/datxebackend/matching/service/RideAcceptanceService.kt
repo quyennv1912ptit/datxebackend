@@ -23,7 +23,7 @@ class RideAcceptanceService(
     private val rideAssignmentPort: RideAssignmentPort,
     private val rideRepository: RideRepository,
     private val dispatchService: RideDispatchService,
-    private val releaseService: OfferReleaseService,
+    private val releaseService: OfferLifecycleService,
     private val rideOfferBuilder: RideOfferBuilder,
     private val properties: MatchingProperties,
     private val offers: DispatchOfferRepository,
@@ -31,6 +31,9 @@ class RideAcceptanceService(
 ) {
     private val transaction = TransactionTemplate(transactionManager)
 
+    /**
+     * Trả về lời mời còn hạn của tài xế sau khi đối chiếu Redis với bản ghi lời mời và hạn tìm của chuyến.
+     */
     fun pendingOffer(driverId: Long): RideOfferPayload? {
         if (driverId <= 0) return null
         val driver = driverId.toString()
@@ -39,9 +42,7 @@ class RideAcceptanceService(
         val state = redisTemplate.opsForHash<String, String>().entries(RedisKeys.rideState(ride))
         if (state["status"] != RideStatus.SEARCHING.name || state["currentDriver"] != driver) return null
         val offerId = state["currentOfferId"] ?: return null
-        // The durable offer ledger is the source of truth for expiry. Reading the Redis
-        // timeout index by a hand-built member key silently returned null after the member
-        // format gained the offerId suffix, which broke REST recovery of a live offer.
+
         val durableOffer = offers.outstanding(rideId) ?: return null
         if (durableOffer.offerId != offerId || durableOffer.driverId != driverId) return null
         val expiresAt = durableOffer.expiresAt.toEpochMilli()
@@ -51,6 +52,9 @@ class RideAcceptanceService(
         return rideOfferBuilder.build(rideId, driverId, expiresAt, offerId)
     }
 
+    /**
+     * Nhận đúng lời mời cho tài xế và gán chuyến trong cơ sở dữ liệu.
+     */
     fun accept(rideId: Long, driverId: Long, offerId: String): Boolean {
         val id = rideId.toString()
         var reservedOffer: DispatchOffer? = null
@@ -59,10 +63,12 @@ class RideAcceptanceService(
                 // Reject and expiry take the same row lock before changing either offer store.
                 val ride = rideRepository.findByIdForUpdate(rideId).orElse(null) ?: return@execute false
                 if (ride.status != RideStatus.SEARCHING) {
+                    // Khi app gửi lại yêu cầu, chỉ xác nhận nếu có biên nhận đúng lời mời trong đợt tìm hiện tại.
                     return@execute ride.driverId == driverId && ride.status in ACTIVE_RIDE_STATUSES &&
                         offers.accepted(offerId, rideId, driverId, ride.redispatchCount)
                 }
                 val offer = offers.outstanding(rideId) ?: return@execute false
+                // Mã đợt tìm giúp bỏ qua phản hồi cũ khi chuyến đã bắt đầu tìm tài xế lại.
                 if (offer.offerId != offerId || offer.driverId != driverId || offer.generation != ride.redispatchCount) {
                     return@execute false
                 }
@@ -72,8 +78,8 @@ class RideAcceptanceService(
                     driverId.toString(), id, System.currentTimeMillis().toString(), offerId,
                 ) == 1L
                 if (!reserved) return@execute false
-
                 reservedOffer = offer
+                //gán trong postgress
                 if (rideAssignmentPort.assignDriver(rideId, driverId) == null) {
                     throw ConflictException(ErrorCode.RIDE_NO_LONGER_AVAILABLE)
                 }
@@ -96,11 +102,14 @@ class RideAcceptanceService(
         return accepted
     }
 
+    /**
+     * Kiểm tra lần nhận bị lỗi đã ghi thành công vào cơ sở dữ liệu hay chưa.
+     */
     private fun recoverAcceptance(offer: DispatchOffer): Boolean {
         val recovery = transaction.execute {
             val ride = rideRepository.findByIdForUpdate(offer.rideId).orElse(null)
             val status = ride?.status
-            // An error after commit must preserve the durable receipt for this exact offer.
+            // Lỗi có thể đến sau khi giao dịch đã commit. Kiểm tra biên nhận trước khi hoàn tác.
             if (ride?.driverId == offer.driverId && status in ACTIVE_RIDE_STATUSES && status != RideStatus.SEARCHING &&
                 offers.accepted(offer.offerId, offer.rideId, offer.driverId, ride.redispatchCount)
             ) return@execute AcceptanceRecovery.COMMITTED
@@ -122,6 +131,7 @@ class RideAcceptanceService(
 
     private enum class AcceptanceRecovery { COMMITTED, RETRY, ROLLBACK }
 
+    /** Từ chối đúng lời mời của tài xế. Lên lịch mời người tiếp theo nếu đã nhả chỗ hoặc đóng được lời mời. */
     fun reject(rideId: Long, driverId: Long, offerId: String) {
         if (releaseService.release(rideId, driverId, "rejected", offerId)) {
             dispatchService.sendOfferToNextDriver(rideId)

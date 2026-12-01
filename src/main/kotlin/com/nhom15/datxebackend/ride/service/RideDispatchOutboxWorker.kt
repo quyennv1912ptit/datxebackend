@@ -28,7 +28,7 @@ class RideDispatchOutboxWorker(
 ) {
     private val log = LoggerFactory.getLogger(javaClass)
     private val transactions = TransactionTemplate(transactionManager)
-
+    // điều phối các chuyến đang đợi trong outbox
     @Scheduled(fixedDelayString = "\${app.outbox.poll-interval-ms:1000}")
     fun dispatchPendingRides() {
         outbox.claimDue().forEach { job ->

@@ -28,6 +28,9 @@ class DriverReleaseService @Autowired constructor(
 ) {
     private val log = LoggerFactory.getLogger(javaClass)
 
+    /**
+     * Xử lý tài xế cũ khi chuyến hoàn thành, bị hủy, hết phiên tìm hoặc quay lại tìm tài xế.
+     */
     @TransactionalEventListener(phase = TransactionPhase.AFTER_COMMIT, fallbackExecution = true)
     fun onStatusChanged(e: RideStatusChanged) {
         when (e.to) {
@@ -38,12 +41,16 @@ class DriverReleaseService @Autowired constructor(
         }
     }
 
+    /**
+     * Cập nhật trạng thái chuyến trong Redis.
+     */
     private fun releaseAfterRide(rideId: Long, finalStatus: String, eventDriverId: Long?) {
         val id = rideId.toString()
         val stateKey = RedisKeys.rideState(id)
         val hash = redisTemplate.opsForHash<String, String>()
 
         val driverId = eventDriverId?.toString() ?: hash.get(stateKey, "driverId") ?: return
+        // Sự kiện cũ có thể đến sau khi chuyến đã gán cho tài xế khác.
         val currentOwner = hash.get(stateKey, "driverId")
         if (currentOwner != null && currentOwner != driverId) return
 
