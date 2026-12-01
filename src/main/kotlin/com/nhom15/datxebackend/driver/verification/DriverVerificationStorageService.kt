@@ -31,6 +31,10 @@ class VerificationWorkflowException(
     override val message: String,
 ) : RuntimeException(message)
 
+/**
+ * Dịch vụ lưu trữ ảnh xác minh eKYC trên đĩa cục bộ: kiểm định magic bytes & kích thước (≤ 8 MB, ≤ 40 MP),
+ * mã hóa/giải mã AES-256-GCM (header `DXE1`, hỗ trợ xoay vòng khóa) và xác thực toàn vẹn SHA-256 khi đọc.
+ */
 @Service
 class DriverVerificationStorageService(
     @Value("\${app.verification.storage-dir:./data/driver-verification-captures}") storageDir: String,
@@ -45,6 +49,7 @@ class DriverVerificationStorageService(
         .mapNotNull(::deriveAesKey)
     private val rng = SecureRandom()
 
+    /** Dẫn xuất khóa AES-256 từ chuỗi cấu hình bằng SHA-256. */
     private fun deriveAesKey(rawKey: String): SecretKeySpec? =
         rawKey.trim().takeIf { it.isNotEmpty() }?.let { raw ->
             val digest = MessageDigest.getInstance("SHA-256").digest(raw.toByteArray(StandardCharsets.UTF_8))
@@ -67,6 +72,7 @@ class DriverVerificationStorageService(
         }
     }
 
+    /** Kiểm định ảnh tải lên (magic bytes, ≤ 8 MB, kích thước ≤ 40 MP, cảnh báo `SMALL` nếu cạnh nhỏ < 480px) và tính SHA-256. */
     fun inspectImage(bytes: ByteArray, mimeType: String): CheckedCapture {
         if (bytes.isEmpty()) {
             throw VerificationWorkflowException(400, "INVALID_IMAGE", "Ảnh rỗng hoặc không hợp lệ.")
@@ -102,6 +108,7 @@ class DriverVerificationStorageService(
         )
     }
 
+    /** Mã hóa ảnh bằng AES-256-GCM (nếu có khóa), lưu xuống đĩa với `objectKey` ngẫu nhiên và trả về `objectKey`. */
     fun store(bytes: ByteArray): String {
         val objectKey = UUID.randomUUID().toString().replace("-", "")
         val target = resolveSafe(objectKey)
@@ -110,6 +117,7 @@ class DriverVerificationStorageService(
         return objectKey
     }
 
+    /** Đọc tệp ảnh từ đĩa, giải mã (hỗ trợ xoay vòng khóa) và kiểm tra toàn vẹn kích thước + SHA-256. */
     fun read(objectKey: String, expectedSize: Int, expectedSha256: String): ByteArray {
         val target = resolveSafe(objectKey)
         if (!Files.isRegularFile(target)) {
@@ -131,6 +139,7 @@ class DriverVerificationStorageService(
         return plain
     }
 
+    /** Xóa tệp ảnh trên đĩa nếu tồn tại (bỏ qua lỗi, dùng khi rollback hoặc dọn tệp mồ côi). */
     fun deleteQuietly(objectKey: String) {
         runCatching { Files.deleteIfExists(resolveSafe(objectKey)) }
     }
@@ -156,6 +165,7 @@ class DriverVerificationStorageService(
         return results
     }
 
+    /** Kiểm tra định dạng `objectKey` và đảm bảo đường dẫn chuẩn hóa không thoát khỏi thư mục gốc (chống Path Traversal). */
     private fun resolveSafe(objectKey: String): Path {
         if (!objectKey.matches(Regex("^[A-Za-z0-9_-]{8,128}$"))) {
             throw VerificationWorkflowException(400, "INVALID_REQUEST", "Khóa lưu trữ không hợp lệ.")
@@ -165,6 +175,7 @@ class DriverVerificationStorageService(
         return resolved
     }
 
+    /** Mã hóa mảng byte ảnh bằng AES/GCM/NoPadding (IV 12 byte, tag 128-bit) kèm tiền tố `DXE1`. */
     private fun encrypt(key: SecretKeySpec, plain: ByteArray): ByteArray {
         val iv = ByteArray(12).also(rng::nextBytes)
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
@@ -173,6 +184,7 @@ class DriverVerificationStorageService(
         return ENCRYPTED_MAGIC + iv + sealed
     }
 
+    /** Thử giải mã lần lượt bằng khóa AES hiện tại và danh sách khóa cũ (`previousAesKeys`). */
     private fun decryptWithRotation(payload: ByteArray): ByteArray {
         val candidates = listOfNotNull(aesKey) + previousAesKeys
         if (candidates.isEmpty()) {
@@ -203,6 +215,7 @@ class DriverVerificationStorageService(
     private fun isEncryptedEnvelope(bytes: ByteArray): Boolean =
         bytes.size > ENCRYPTED_MAGIC.size && bytes.copyOfRange(0, ENCRYPTED_MAGIC.size).contentEquals(ENCRYPTED_MAGIC)
 
+    /** Kiểm tra magic bytes đầu tệp có khớp MIME khai báo (JPEG, PNG, WebP) hay không. */
     private fun matchesMagic(bytes: ByteArray, mimeType: String): Boolean = when (mimeType.lowercase()) {
         "image/jpeg" -> bytes.size >= 3 &&
             bytes[0] == 0xFF.toByte() && bytes[1] == 0xD8.toByte() && bytes[2] == 0xFF.toByte()

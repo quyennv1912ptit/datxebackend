@@ -13,6 +13,10 @@ import java.net.URI
 import java.net.http.HttpClient
 import java.time.Duration
 
+/**
+ * Cấu hình Spring cho module eKYC (chỉ kích hoạt khi `app.ekyc.enabled=true`).
+ * Kiểm định bảo mật URL HTTPS `*.modal.run`, khóa xác thực và khởi tạo Bean [EkycClient].
+ */
 @Configuration(proxyBeanMethods = false)
 @ConditionalOnProperty(prefix = "app.ekyc", name = ["enabled"], havingValue = "true")
 class EkycConfig {
@@ -31,6 +35,7 @@ class EkycConfig {
     @Value("\${app.ekyc.total-deadline-ms:75000}")
     var totalDeadlineMs: Long = 75_000
 
+    /** Khởi tạo [EkycClient] với HTTP client giới hạn timeout, cấm redirect và gắn sẵn header xác thực Modal. */
     @Bean
     fun ekycClient(
         @Value("\${app.ekyc.origin}") origin: String,

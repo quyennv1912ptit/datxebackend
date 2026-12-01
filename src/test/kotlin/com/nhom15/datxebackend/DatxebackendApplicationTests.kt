@@ -23,7 +23,7 @@ import org.springframework.test.context.bean.override.mockito.MockitoBean
     "spring.data.redis.url=redis://127.0.0.1:1", "cloudinary.url=cloudinary://test:test@test",
     "firebase.credentials-location=classpath:unused-test-credentials.json",
     "app.bootstrap.admin.firebase-uid=", "app.bootstrap.admin.email=", "app.bootstrap.admin.full-name=",
-    "app.bootstrap.pricing.enabled=false", "app.ekyc.enabled=false", "app.verification-sync.enabled=false",
+    "app.bootstrap.pricing.enabled=false", "app.ekyc.enabled=false",
 ])
 class DatxebackendApplicationTests {
     @MockitoBean lateinit var firebaseApp: FirebaseApp
@@ -38,7 +38,8 @@ class DatxebackendApplicationTests {
     @Test fun retiredRoutesAreAbsent() {
         val routesByPath = routes.handlerMethods.keys.flatMap { route -> route.patternValues.map { it to route.methodsCondition.methods } }
         val paths = routesByPath.map { it.first }.toSet()
-        assertTrue("/ekyc/driver-verification/v1/admin/applications/{applicationId}/decision" in paths)
+        assertTrue("/api/admin/verification/v1/applications/{applicationId}/decision" in paths)
+        assertFalse(paths.any { it.startsWith("/ekyc/driver-verification/v1/") })
         assertTrue("/api/driver/profile/identity" in paths)
         assertFalse(paths.any { it in setOf("/api/driver/documents", "/api/driver/skills", "/api/admin/driver-documents",
             "/api/admin/driver-documents/{id}/review", "/api/admin/driver-skills/{id}/verify", "/api/admin/drivers/{id}/verification-status") })

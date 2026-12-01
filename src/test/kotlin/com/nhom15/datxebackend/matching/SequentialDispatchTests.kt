@@ -46,6 +46,28 @@ class SequentialDispatchTests {
         `when`(it.getTransaction(any())).thenAnswer { SimpleTransactionStatus() }
     }
 
+    private fun dispatchService(
+        nearby: NearbyDriverQueryPort, redis: StringRedisTemplate, rides: RideRepository,
+        offers: DispatchOfferRepository, publisher: ApplicationEventPublisher, builder: RideOfferBuilder,
+        notifications: NotificationPort, clock: Clock,
+    ): RideDispatchService {
+        val properties = MatchingProperties()
+        val state = DispatchStateStore(redis, properties)
+        val selection = spy(DriverSelectionService(mock(DriverRepository::class.java), properties,
+            verification = mock(DriverVerificationEligibility::class.java), state = state,
+            nearbyDriverQueryPort = nearby, offers = offers, rides = rides))
+        doAnswer { it.getArgument<() -> Boolean>(2).invoke() }
+            .`when`(selection).recordOfferIfEligible(any(Ride::class.java) ?: ride(), anyLong(), any<() -> Boolean>() ?: { false })
+        doAnswer { call ->
+            call.getArgument<List<NearbyDriver>>(0).map { RankedDriverDTO(it.driverId, it.distanceKm, 1.0) }
+        }.`when`(selection).filterAndRankDrivers(anyList(), any(VehicleType::class.java) ?: VehicleType.CAR,
+            any(Transmission::class.java) ?: Transmission.AUTO, anyDouble(), any(Ride::class.java))
+        val lifecycle = OfferLifecycleService(state, properties, offers, notifications, rides, selection,
+            builder, clock, mockTransactions())
+        return RideDispatchService(state, selection, properties, publisher, lifecycle, rides,
+            mock(RideDispatchOutboxRepository::class.java), ScheduledRideProperties(), clock)
+    }
+
     @Test fun `offer defaults allow twenty-five seconds on the client and preserve the server grace`() {
         val properties = MatchingProperties()
         assertEquals(27L, properties.offerTimeout.seconds)
@@ -56,7 +78,6 @@ class SequentialDispatchTests {
         val rides=mock(RideRepository::class.java)
         val redis=mock(StringRedisTemplate::class.java, RETURNS_DEEP_STUBS)
         val nearby=mock(NearbyDriverQueryPort::class.java)
-        val selection=mock(DriverSelectionService::class.java)
         val publisher=mock(ApplicationEventPublisher::class.java)
         val notifications=mock(NotificationPort::class.java)
         val offers=mock(DispatchOfferRepository::class.java)
@@ -65,9 +86,8 @@ class SequentialDispatchTests {
         `when`(redis.opsForValue().setIfAbsent(anyString(), anyString(), any(java.time.Duration::class.java))).thenReturn(true)
         `when`(redis.opsForHash<String,String>().get(RedisKeys.rideState("42"),"status")).thenReturn("SEARCHING")
         `when`(redis.opsForHash<String,String>().get(RedisKeys.rideState("42"),"nextRoundIndex")).thenReturn("0","1","2","3")
-        val service=RideDispatchService(nearby,selection,MatchingProperties(),redis,publisher,
-            mock(RideOfferBuilder::class.java),notifications,mock(OfferReleaseService::class.java),rides,
-            mock(RideDispatchOutboxRepository::class.java),offers,ScheduledRideProperties(),Clock.systemUTC())
+        val service = dispatchService(nearby, redis, rides, offers, publisher, mock(RideOfferBuilder::class.java),
+            notifications, Clock.systemUTC())
         repeat(4) { assertEquals(java.time.Duration.ofSeconds(3), service.dispatchRide(42)) }
         verify(nearby).findNearbyDrivers(GeoPoint(21.03,105.84),2.0,500L)
         verify(nearby).findNearbyDrivers(GeoPoint(21.03,105.84),3.0,500L)
@@ -76,6 +96,31 @@ class SequentialDispatchTests {
         current.searchExpiresAt=Instant.now().minusSeconds(1)
         assertNull(service.dispatchRide(42))
         assertEquals(42L, (mockingDetails(publisher).invocations.single().arguments[0] as com.nhom15.datxebackend.ride.event.RideNoDriverFound).rideId)
+    }
+
+    @Test fun `scan expands the query for attempted drivers and puts ignored drivers last`() {
+        val current = ride()
+        val rides = mock(RideRepository::class.java)
+        val redis = mock(StringRedisTemplate::class.java, RETURNS_DEEP_STUBS)
+        val nearby = mock(NearbyDriverQueryPort::class.java)
+        val offers = mock(DispatchOfferRepository::class.java)
+        val properties = MatchingProperties()
+        val point = current.pickup.geoPoint
+        `when`(rides.findById(42)).thenReturn(Optional.of(current))
+        `when`(redis.opsForValue().setIfAbsent(anyString(), anyString(), any(Duration::class.java))).thenReturn(true)
+        `when`(redis.opsForHash<String, String>().get(RedisKeys.rideState("42"), "status")).thenReturn("SEARCHING")
+        `when`(offers.attemptedDrivers(42)).thenReturn(setOf("3"))
+        `when`(nearby.findNearbyDrivers(point, 2.0, 501L)).thenReturn(listOf(
+            NearbyDriver(3, 0.1, point), NearbyDriver(7, 0.2, point), NearbyDriver(9, 0.4, point)))
+        `when`(offers.ignoredCounts(listOf(3L, 7L, 9L), properties.ignoredWindow))
+            .thenReturn(mapOf(7L to properties.ignoredThreshold))
+        val service = dispatchService(nearby, redis, rides, offers, mock(ApplicationEventPublisher::class.java),
+            mock(RideOfferBuilder::class.java), mock(NotificationPort::class.java), Clock.systemUTC())
+
+        service.dispatchRide(42)
+
+        verify(redis).execute(DispatchScripts.COMPLETE_ROUND, listOf(RedisKeys.rideState("42"), RedisKeys.rideCandidates("42")),
+            "0", com.nhom15.datxebackend.common.redis.RedisTtl.RIDE_CANDIDATES.seconds.toString(), "9", "7")
     }
 
     @Test fun `pending offer uses the durable ledger expiry and returns the live offer id`() {
@@ -93,7 +138,7 @@ class SequentialDispatchTests {
         val payload=mock(RideOfferPayload::class.java)
         `when`(builder.build(42, 7, expires.toEpochMilli(), "offer-1")).thenReturn(payload)
         val service=RideAcceptanceService(redis, mock(RideAssignmentPort::class.java), rides,
-            mock(RideDispatchService::class.java), mock(OfferReleaseService::class.java), builder,
+            mock(RideDispatchService::class.java), mock(OfferLifecycleService::class.java), builder,
             MatchingProperties(), offers, mockTransactions())
         assertSame(payload, service.pendingOffer(7))
     }
@@ -104,10 +149,6 @@ class SequentialDispatchTests {
         val nearby = mock(NearbyDriverQueryPort::class.java)
         val publisher = mock(ApplicationEventPublisher::class.java)
         val notifications = mock(NotificationPort::class.java)
-        val selection = mock(DriverSelectionService::class.java) { invocation ->
-            if (invocation.method.name == "recordOfferIfEligible") invocation.getArgument<() -> Boolean>(2).invoke()
-            else RETURNS_DEFAULTS.answer(invocation)
-        }
         val builder = mock(RideOfferBuilder::class.java)
         val offers = mock(DispatchOfferRepository::class.java) { invocation ->
             if (invocation.method.name == "record") true else RETURNS_DEFAULTS.answer(invocation)
@@ -120,10 +161,7 @@ class SequentialDispatchTests {
         `when`(redis.opsForValue().setIfAbsent(anyString(), anyString(), any(Duration::class.java))).thenReturn(true)
         `when`(redis.opsForHash<String,String>().get(RedisKeys.rideState("42"), "status")).thenReturn("SEARCHING")
         `when`(redis.opsForHash<String,String>().get(RedisKeys.rideState("42"), "nextRoundIndex")).thenReturn("0", "1", "2", "3")
-        val service = RideDispatchService(nearby, selection, MatchingProperties(), redis,
-            publisher, builder, notifications, mock(OfferReleaseService::class.java), rides,
-            mock(RideDispatchOutboxRepository::class.java), offers,
-            ScheduledRideProperties(), clock)
+        val service = dispatchService(nearby, redis, rides, offers, publisher, builder, notifications, clock)
 
         `when`(clock.instant()).thenReturn(pickup.minusSeconds(900))
         assertEquals(Duration.ofSeconds(3), service.dispatchRide(42))
@@ -139,8 +177,6 @@ class SequentialDispatchTests {
         val lateDriver = listOf(NearbyDriver(7, 4.0, GeoPoint(21.06, 105.86)))
         `when`(clock.instant()).thenReturn(pickup.plusSeconds(75))
         `when`(nearby.findNearbyDrivers(GeoPoint(21.03,105.84), 5.0, 500L)).thenReturn(lateDriver)
-        `when`(selection.filterAndRankDrivers(lateDriver, VehicleType.CAR, Transmission.AUTO, 5.0, scheduledRide))
-            .thenReturn(listOf(RankedDriverDTO(7, 4.0, 1.0)))
         `when`(redis.execute(eq(DispatchScripts.OFFER_NEXT), anyList(), anyString(), anyString(), anyString(),
             anyString(), anyString(), anyString())).thenReturn("7")
         val payload = mock(RideOfferPayload::class.java)
@@ -225,10 +261,8 @@ class SequentialDispatchTests {
         `when`(redis.opsForValue().setIfAbsent(anyString(), anyString(), any(java.time.Duration::class.java))).thenReturn(true)
         `when`(redis.opsForHash<String,String>().get(RedisKeys.rideState("42"),"status")).thenReturn("SEARCHING")
         `when`(offers.outstanding(42)).thenReturn(DispatchOffer("offer-1",42,7,Instant.now().plusSeconds(10)))
-        val service=RideDispatchService(nearby,mock(DriverSelectionService::class.java),MatchingProperties(),redis,
-            mock(ApplicationEventPublisher::class.java),mock(RideOfferBuilder::class.java),mock(NotificationPort::class.java),
-            mock(OfferReleaseService::class.java),rides,mock(RideDispatchOutboxRepository::class.java),offers,
-            ScheduledRideProperties(),Clock.systemUTC())
+        val service = dispatchService(nearby, redis, rides, offers, mock(ApplicationEventPublisher::class.java),
+            mock(RideOfferBuilder::class.java), mock(NotificationPort::class.java), Clock.systemUTC())
         val delay=service.dispatchRide(42)
         assertNotNull(delay)
         assertTrue(delay!! >= java.time.Duration.ofSeconds(10) && delay <= java.time.Duration.ofSeconds(12))
@@ -239,7 +273,7 @@ class SequentialDispatchTests {
         val redis = mock(StringRedisTemplate::class.java)
         val offers = mock(DispatchOfferRepository::class.java)
         val service = RideAcceptanceService(redis, mock(RideAssignmentPort::class.java), rides,
-            mock(RideDispatchService::class.java), mock(OfferReleaseService::class.java),
+            mock(RideDispatchService::class.java), mock(OfferLifecycleService::class.java),
             mock(RideOfferBuilder::class.java), MatchingProperties(), offers, mockTransactions())
         val trip = ride()
         `when`(rides.findByIdForUpdate(42)).thenReturn(Optional.of(trip))

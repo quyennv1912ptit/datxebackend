@@ -167,7 +167,7 @@ class LegacyVerificationRemovalPostgresTest {
             assertNull(field(jdbc, "approved_revision::text", mixed))
             assertEquals(1, jdbc.queryForObject("SELECT count(*) FROM driver_verification_captures WHERE application_id = ?", Int::class.java, mixed))
 
-            val projections = VerificationProjectionRepository(jdbc, mapper, requireSyncCheckpoint = false)
+            val projections = VerificationProjectionRepository(jdbc, mapper)
             assertNull(projections.current("manual"))
             assertNull(projections.current("mixed"))
             assertNull(projections.current("empty"))

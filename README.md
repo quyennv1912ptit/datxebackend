@@ -26,7 +26,7 @@ Flyway tạo schema. Khi ứng dụng khởi động, bootstrap chỉ tạo admi
 
 Chạy `./gradlew check build` trên Linux/macOS hoặc `./gradlew.bat check build` trên Windows. Dùng PostgreSQL test tách riêng và đặt `TEST_DB_URL`, `TEST_DB_USER`, `TEST_DB_PASSWORD` để chạy các ca Flyway, truy vấn và giao dịch thật. Các ca kiểm tra đồng bộ eKYC còn đọc `VERIFICATION_E2E_PG_URL`, `VERIFICATION_E2E_PG_USER`, `VERIFICATION_E2E_PG_PASSWORD`, `VERIFICATION_SYNC_TEST_DB` và `VERIFICATION_SYNC_TEST_PASSWORD`. Bộ test projection dùng username `sync_test`.
 
-Backend gọi OCR và face quality bằng cấu hình `DATXE_EKYC_*` ở server. Đồng bộ workflow eKYC độc lập dùng `DATXE_VERIFICATION_SYNC_*` khi được bật. Dùng cấu hình dev riêng cho Firebase/FCM, Cloudinary, Goong và cổng thanh toán. Khi kiểm tra local, giữ các ca gọi provider thật ở chế độ tắt. Có thể đọc route từ OpenAPI theo mục Health check bên dưới.
+Backend gọi OCR và face quality bằng cấu hình `DATXE_EKYC_*` ở server. Dùng cấu hình dev riêng cho Firebase/FCM, Cloudinary, Goong và cổng thanh toán. Khi kiểm tra local, giữ các ca gọi provider thật ở chế độ tắt. Có thể đọc route từ OpenAPI theo mục Health check bên dưới.
 
 Trước khi chạy xác minh với dữ liệu thật, dùng Compose production với `DATXE_VERIFICATION_HOST_DIR` trỏ tới volume riêng và cấp `DATXE_VERIFICATION_ENCRYPTION_KEY` từ secret manager. Compose dev tiếp tục dùng storage local đã ignore. Lập kế hoạch chuyển ảnh đã lưu và kiểm thử khôi phục cùng khóa trước khi thay volume hoặc xoay khóa.
 

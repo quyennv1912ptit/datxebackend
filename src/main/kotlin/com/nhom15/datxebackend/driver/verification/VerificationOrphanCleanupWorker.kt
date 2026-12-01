@@ -21,6 +21,7 @@ class VerificationOrphanCleanupWorker(
 ) {
     private val log = LoggerFactory.getLogger(javaClass)
 
+    /** Chạy định kỳ mỗi 1 giờ để đối chiếu và xóa các tệp ảnh eKYC mồ côi cũ hơn `minAge` (tối thiểu 5 phút). */
     @Scheduled(
         fixedDelayString = "\${app.verification.orphan-cleanup.interval-ms:3600000}",
         initialDelayString = "\${app.verification.orphan-cleanup.initial-delay-ms:300000}",

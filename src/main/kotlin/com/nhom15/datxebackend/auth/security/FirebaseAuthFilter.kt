@@ -32,16 +32,7 @@ class FirebaseAuthFilter(
                     val decodedToken = firebaseAuth.verifyIdToken(idToken, true)
                     val routeRole = expectedRole(request)
                     val headerRole = headerRole(request)
-                    val user = if (request.requestURI in DUAL_ROLE_VERIFICATION_ME) {
-                        if (headerRole == Role.ADMIN) {
-                            authService.findAuthenticatedUser(decodedToken.uid, Role.ADMIN)
-                        } else {
-                            authService.findAuthenticatedUser(decodedToken.uid, Role.DRIVER)
-                                ?: authService.findAuthenticatedUser(decodedToken.uid, Role.ADMIN)
-                        }
-                    } else {
-                        authService.findAuthenticatedUser(decodedToken.uid, routeRole ?: headerRole)
-                    }
+                    val user = authService.findAuthenticatedUser(decodedToken.uid, routeRole ?: headerRole)
                     if (user != null && (routeRole == null || user.role == routeRole)) {
                         val authentication = UsernamePasswordAuthenticationToken(
                             user,
@@ -81,10 +72,8 @@ class FirebaseAuthFilter(
         val uri = request.requestURI
         return when {
             uri.startsWith("/api/admin/") -> Role.ADMIN
-            uri.startsWith("/ekyc/driver-verification/v1/admin/") -> Role.ADMIN
-            uri in DUAL_ROLE_VERIFICATION_ME -> null
             uri.startsWith("/api/customer/") -> Role.CUSTOMER
-            uri.startsWith("/api/driver/") || uri.startsWith("/ekyc/driver-verification/v1/") -> Role.DRIVER
+            uri.startsWith("/api/driver/") -> Role.DRIVER
             else -> null
         }
     }
@@ -102,10 +91,6 @@ class FirebaseAuthFilter(
 
     private companion object {
         val log = LoggerFactory.getLogger(FirebaseAuthFilter::class.java)
-        val DUAL_ROLE_VERIFICATION_ME = setOf(
-            "/ekyc/driver-verification/v1/me",
-            "/api/driver/verification/v1/me",
-        )
         const val AUTHORIZATION_HEADER = "Authorization"
         const val BEARER_PREFIX = "Bearer "
         const val ROLE_HEADER = "X-Role"

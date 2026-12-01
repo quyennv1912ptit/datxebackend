@@ -24,11 +24,15 @@ class OfferController(
     private val acceptanceService: RideAcceptanceService
 ) {
 
+    /** Trả về lời mời còn hiệu lực của tài xế đang đăng nhập. Dữ liệu trả về là `null` nếu chưa có lời mời. */
     @GetMapping("/pending")
     fun pendingOffer(@CurrentUser user: AuthUser): ApiResponse<RideOfferPayload?> =
         ApiResponse.ok(acceptanceService.pendingOffer(user.id))
 
-    /** 200 nếu nhận được chuyến, 409 nếu lời mời đã hết hạn hoặc chuyến đã giao người khác. */
+    /**
+     * Nhận lời mời theo mã trong [response] bằng tài khoản tài xế hiện tại.
+     * Trả mã lỗi `OFFER_EXPIRED` nếu service không xác nhận được việc nhận chuyến.
+     */
     @PostMapping("/{rideId}/accept")
     fun driverAcceptedOffer(
         @PathVariable rideId: Long,
@@ -40,7 +44,10 @@ class OfferController(
         }
         return ApiResponse.ok("Nhận chuyến thành công")
     }
-    /** Luôn trả về 200 */
+    /**
+     * Từ chối lời mời theo mã trong [response] bằng tài khoản tài xế hiện tại.
+     * Trả thành công cả khi lời mời đã được xử lý và không còn gì để từ chối.
+     */
     @PostMapping("/{rideId}/reject")
     fun driverRejectedOffer(
         @PathVariable rideId: Long,

@@ -20,6 +20,9 @@ import java.util.UUID
 import java.util.Optional
 import com.nhom15.datxebackend.config.properties.MatchingProperties
 import com.nhom15.datxebackend.driver.repository.DriverRepository
+import com.nhom15.datxebackend.matching.service.DispatchStateStore
+import com.nhom15.datxebackend.common.port.NearbyDriverQueryPort
+import com.nhom15.datxebackend.ride.repository.DispatchOfferRepository
 import com.nhom15.datxebackend.matching.service.DriverSelectionService
 import com.nhom15.datxebackend.ride.repository.RideRepository
 import org.springframework.data.redis.core.StringRedisTemplate
@@ -28,10 +31,8 @@ import kotlin.test.assertTrue
 
 class DriverRideEligibilityTest {
     private val source = mock(VerificationProjectionRepository::class.java)
-    private val sync = mock(VerificationSync::class.java)
-    private val eligibility = DriverVerificationEligibility(source, sync)
+    private val eligibility = DriverVerificationEligibility(source)
     private val application = UUID.randomUUID()
-    private val head = VerificationHead(UUID.randomUUID(), 2)
     private val now = Instant.parse("2026-11-16T15:00:00Z")
     private val tomorrowInVietnam = Instant.parse("2026-11-16T17:30:00Z")
     private val driver = Driver().apply { firebaseUid = "synthetic"; status = DriverStatus.ONLINE }
@@ -57,8 +58,6 @@ class DriverRideEligibilityTest {
         )
 
     private fun stub(value: DriverVerificationProjection) {
-        `when`(source.synchronizedHead()).thenReturn(head)
-        `when`(sync.confirms(head)).thenReturn(true)
         `when`(source.current(driver.firebaseUid)).thenReturn(value)
     }
 
@@ -92,7 +91,7 @@ class DriverRideEligibilityTest {
     }
 
     @Test
-    fun `pending revoked disabled or unsynchronized evidence rejects an otherwise identical trip`() {
+    fun `pending revoked disabled or expired evidence rejects an otherwise identical trip`() {
         driver.onlineVehicleType = VehicleType.CAR
         val trip = ride(VehicleType.CAR, Transmission.AUTO, "car-auto")
         for (change in listOf(record.copy(status = VerificationStatus.SUBMITTED),
@@ -102,8 +101,7 @@ class DriverRideEligibilityTest {
             stub(change)
             assertFalse(permits(trip))
         }
-        stub(record)
-        `when`(sync.confirms(head)).thenReturn(false)
+        `when`(source.current(driver.firebaseUid)).thenReturn(null)
         assertFalse(permits(trip))
     }
     @Test
@@ -118,9 +116,9 @@ class DriverRideEligibilityTest {
         `when`(drivers.findByIdForUpdate(7)).thenReturn(Optional.of(driver))
         `when`(rides.findByIdForUpdate(91)).thenReturn(Optional.of(trip))
         val selection = DriverSelectionService(drivers, MatchingProperties(),
-            verification = eligibility, redis = mock(StringRedisTemplate::class.java), rides = rides)
+            verification = eligibility, state = mock(DispatchStateStore::class.java),
+            nearbyDriverQueryPort = mock(NearbyDriverQueryPort::class.java), offers = mock(DispatchOfferRepository::class.java), rides = rides)
         stub(record.copy(enabledGroups = emptySet()))
         assertFalse(selection.recordOfferIfEligible(trip, 7) { error("Record must not be called") })
     }
 }
-

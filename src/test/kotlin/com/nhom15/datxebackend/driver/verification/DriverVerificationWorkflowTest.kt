@@ -143,16 +143,16 @@ class DriverVerificationWorkflowTest {
 
         val driver = AuthUser(2, "uid-driver-2", Role.DRIVER, "Test Driver", null, "+84999999999", "OFFLINE")
         val appId = UUID.randomUUID()
-        `when`(service.me(driver)).thenReturn(mapOf("uid" to driver.firebaseUid, "admin" to false))
+        `when`(service.config()).thenReturn(mapOf("faceComparisonEnabled" to false))
         `when`(service.extractSlot(driver, appId, "cccd_front", 1L))
             .thenThrow(VerificationWorkflowException(504, "ENGINE_TIMEOUT", "Đọc ảnh quá thời gian."))
 
         SecurityContextHolder.getContext().authentication = UsernamePasswordAuthenticationToken(driver, null)
         try {
-            mvc.perform(get("/ekyc/driver-verification/v1/me"))
+            mvc.perform(get("/api/driver/verification/v1/config"))
                 .andExpect(status().isOk)
                 .andExpect(jsonPath("$.success").value(true))
-                .andExpect(jsonPath("$.data.uid").value("uid-driver-2"))
+                .andExpect(jsonPath("$.data.faceComparisonEnabled").value(false))
 
             mvc.perform(
                 post("/api/driver/verification/v1/applications/$appId/extract/cccd_front")
@@ -168,20 +168,19 @@ class DriverVerificationWorkflowTest {
     }
 
     @Test
-    fun `service me advertises faceConsentVersion only when faceComparisonEnabled is true`() {
+    fun `service config advertises faceConsentVersion only when faceComparisonEnabled is true`() {
         val jdbc = mock(JdbcTemplate::class.java)
         val mapper = JsonMapper.builder().build()
         val storage = DriverVerificationStorageService(tempDir.toString(), "")
         val projection = mock(VerificationProjectionRepository::class.java)
         val drivers = mock(DriverRepository::class.java)
-        val actor = AuthUser(1, "uid-1", Role.DRIVER, null, null, null, "OFFLINE")
 
         val offClient = EkycClient(RestClient.builder().baseUrl("https://fixture.modal.run").build(), mapper, faceComparisonEnabled = false)
         val svcOff = DriverVerificationWorkflowService(jdbc, mapper, storage, projection, drivers, ekycClient = offClient)
-        assertEquals(false, svcOff.me(actor).containsKey("faceConsentVersion"))
+        assertEquals(mapOf("faceComparisonEnabled" to false), svcOff.config())
 
         val onClient = EkycClient(RestClient.builder().baseUrl("https://fixture.modal.run").build(), mapper, faceComparisonEnabled = true)
         val svcOn = DriverVerificationWorkflowService(jdbc, mapper, storage, projection, drivers, ekycClient = onClient)
-        assertEquals("face-comparison-v1", svcOn.me(actor)["faceConsentVersion"])
+        assertEquals(mapOf("faceComparisonEnabled" to true, "faceConsentVersion" to "face-comparison-v1"), svcOn.config())
     }
 }

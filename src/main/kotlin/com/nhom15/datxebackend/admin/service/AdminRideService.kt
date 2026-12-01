@@ -93,17 +93,16 @@ class AdminRideService(
         if (ids.size > 20 || ids.any { it <= 0 }) throw BadRequestException(message = "Danh sách tài xế không hợp lệ")
         val ride = rideRepository.findById(rideId).orElseThrow { NotFoundException(ErrorCode.RIDE_NOT_FOUND) }
         if (ride.status !in setOf(RideStatus.NO_DRIVER_FOUND, RideStatus.DRIVER_ASSIGNED, RideStatus.DRIVER_ARRIVING) ||
-            (ride.status != RideStatus.NO_DRIVER_FOUND && ride.driverId?.let(::isDisconnected) != true) ||
-            !verification.currentAtSource()
+            (ride.status != RideStatus.NO_DRIVER_FOUND && ride.driverId?.let(::isDisconnected) != true)
         ) return emptyList()
         return driverRepository.findAllById(ids.distinct()).filter { driver ->
-            assignmentEligible(driver, ride, verifySource = false) && canReserveDriver(driver.id)
+            assignmentEligible(driver, ride) && canReserveDriver(driver.id)
         }.map { it.id }
     }
 
-    private fun assignmentEligible(driver: Driver, ride: Ride, verifySource: Boolean = true): Boolean {
+    private fun assignmentEligible(driver: Driver, ride: Ride): Boolean {
         if (ride.driverId == driver.id ||
-            !verification.mayDriveForRide(driver, ride, verifySource) ||
+            !verification.mayDriveForRide(driver, ride) ||
             rideRepository.existsByDriverIdAndStatusIn(driver.id, ACTIVE_RIDE_STATUSES)
         ) return false
         if ((driver.creditBalance ?: 0) < minimumCredit) return false
